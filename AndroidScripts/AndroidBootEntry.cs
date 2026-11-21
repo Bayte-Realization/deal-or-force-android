@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
@@ -166,6 +168,8 @@ public partial class AndroidBootEntry : Control
         // Fast path: already extracted for this build version!
         if (File.Exists(stampPath) &&
             File.Exists(Path.Combine(gameDir, "map_data", "definition.csv")) &&
+            File.Exists(Path.Combine(gameDir, "map_data", "provinces.png")) &&
+            File.Exists(Path.Combine(gameDir, "map_data", "compiled.json")) &&
             string.Equals(File.ReadAllText(stampPath).Trim(), expectedVersion, StringComparison.Ordinal))
         {
             _phaseText = "Game data ready. Starting...";
@@ -200,20 +204,25 @@ public partial class AndroidBootEntry : Control
     private void ExtractPackWorker(string writableRoot, string gameDir, string stampPath, string expectedVersion)
     {
         var tempZip = Path.Combine(writableRoot, ".android_game_fs.tmp.zip");
+        var totalSw = Stopwatch.StartNew();
+        long stagedMs = 0;
+        long totalBytes = 0;
         try
         {
             Directory.CreateDirectory(writableRoot);
             _phaseText = "First launch: staging data archive...";
 
+            var stageSw = Stopwatch.StartNew();
             using (var src = Godot.FileAccess.Open(DataZipResPath, Godot.FileAccess.ModeFlags.Read))
             {
                 if (src is null)
                     throw new IOException($"Godot.FileAccess.Open({DataZipResPath}) failed: {Godot.FileAccess.GetOpenError()}");
 
-                var totalBytes = (long)src.GetLength();
-                const int chunkSize = 1024 * 1024; // 1 MB streaming buffer (low RAM peak on 4 GB phones)
+                totalBytes = (long)src.GetLength();
+                // 4 MB bulk chunks reduce Godot/JNI boundary crossings 4x while staying low-RAM on 4 GB phones.
+                const int chunkSize = 4 * 1024 * 1024;
                 long copied = 0;
-                using var dst = File.Create(tempZip);
+                using var dst = new FileStream(tempZip, FileMode.Create, System.IO.FileAccess.Write, FileShare.None, 1024 * 1024);
                 while (copied < totalBytes)
                 {
                     var toRead = (int)Math.Min(chunkSize, totalBytes - copied);
@@ -223,37 +232,60 @@ public partial class AndroidBootEntry : Control
                     copied += buffer.Length;
                 }
             }
+            stagedMs = stageSw.ElapsedMilliseconds;
 
             _phaseText = "First launch: unpacking world map & data...";
             Directory.CreateDirectory(gameDir);
 
+            var unpackSw = Stopwatch.StartNew();
+            var createdDirs = new HashSet<string>(StringComparer.Ordinal) { Path.GetFullPath(gameDir) };
+            var copyBuffer = new byte[262144]; // Reusable 256 KB buffer (zero per-entry GC churn)
+            long lastUiTickMs = 0;
+
             using (var archive = ZipFile.OpenRead(tempZip))
             {
-                _totalFiles = archive.Entries.Count;
+                var totalEntries = archive.Entries.Count;
+                _totalFiles = totalEntries;
                 var fullGameRoot = Path.GetFullPath(gameDir) + Path.DirectorySeparatorChar;
                 var count = 0;
                 foreach (var entry in archive.Entries)
                 {
                     count++;
                     if (string.IsNullOrEmpty(entry.Name))
-                    {
-                        Interlocked.Exchange(ref _extractedFiles, count);
                         continue;
-                    }
+
                     var rel = entry.FullName.Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar);
                     var destPath = Path.GetFullPath(Path.Combine(gameDir, rel));
                     if (!destPath.StartsWith(fullGameRoot, StringComparison.Ordinal))
                         continue;
 
                     var parent = Path.GetDirectoryName(destPath);
-                    if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
-                    entry.ExtractToFile(destPath, overwrite: true);
-                    if ((count & 31) == 0 || count == _totalFiles)
+                    if (!string.IsNullOrEmpty(parent) && createdDirs.Add(parent))
+                        Directory.CreateDirectory(parent);
+
+                    // Stream directly without ZipFileExtensions.ExtractToFile (avoids per-file 81 KB alloc + utimensat syscall).
+                    using (var entryStream = entry.Open())
+                    using (var outStream = new FileStream(destPath, FileMode.Create, System.IO.FileAccess.Write, FileShare.None, 65536))
+                    {
+                        int read;
+                        while ((read = entryStream.Read(copyBuffer, 0, copyBuffer.Length)) > 0)
+                            outStream.Write(copyBuffer, 0, read);
+                    }
+
+                    var elapsed = unpackSw.ElapsedMilliseconds;
+                    if (elapsed - lastUiTickMs >= 100 || count == totalEntries)
+                    {
+                        lastUiTickMs = elapsed;
                         Interlocked.Exchange(ref _extractedFiles, count);
+                    }
                 }
+                Interlocked.Exchange(ref _extractedFiles, totalEntries);
             }
 
             File.WriteAllText(stampPath, expectedVersion);
+            GD.Print($"[android-boot] unpacked files={_totalFiles} dirs={createdDirs.Count} " +
+                     $"archive_mb={totalBytes / (1024.0 * 1024.0):0.1} staged_ms={stagedMs} " +
+                     $"unpack_ms={unpackSw.ElapsedMilliseconds} total_ms={totalSw.ElapsedMilliseconds}");
             _phaseText = "World data ready!";
             _extractionSucceeded = true;
         }

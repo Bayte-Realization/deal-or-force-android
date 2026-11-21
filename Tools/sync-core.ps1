@@ -177,7 +177,7 @@ foreach ($f in Get-ChildItem -LiteralPath $coreGameDir -File) {
 }
 
 $totalBytes = ($packFiles | Measure-Object -Property Length -Sum).Sum
-$stamp = "$gameVersion-$coreCommit-$($packFiles.Count)-$totalBytes-audio1-music$([int](-not $ExcludeMusic))"
+$stamp = "$gameVersion-$coreCommit-$($packFiles.Count)-$totalBytes-m2_1-store-music$([int](-not $ExcludeMusic))"
 $existingStamp = if (Test-Path -LiteralPath $verPath) { (Get-Content -LiteralPath $verPath -Raw).Trim() } else { '' }
 
 if (-not $ForceRepackZip -and (Test-Path -LiteralPath $zipPath) -and ($existingStamp -eq $stamp)) {
@@ -193,8 +193,9 @@ if (-not $ForceRepackZip -and (Test-Path -LiteralPath $zipPath) -and ($existingS
         $baseLen = $coreGameDir.Length + 1
         foreach ($f in $packFiles) {
             $entryName = $f.FullName.Substring($baseLen).Replace('\', '/')
-            # Store already-compressed media without wasting CPU; deflate JSON/CSV/shaders quickly
-            $level = if ($f.Extension.ToLowerInvariant() -in @('.png', '.jpg', '.jpeg', '.webp', '.ogg', '.mp3')) {
+            # STORE already-compressed media without wasting CPU on Android first-boot unpack;
+            # quickly deflate text/JSON/CSV/YAML/shaders.
+            $level = if ($f.Extension.ToLowerInvariant() -in @('.png', '.jpg', '.jpeg', '.webp', '.ogg', '.mp3', '.zip', '.gz', '.woff2')) {
                 [System.IO.Compression.CompressionLevel]::NoCompression
             } else {
                 [System.IO.Compression.CompressionLevel]::Fastest
