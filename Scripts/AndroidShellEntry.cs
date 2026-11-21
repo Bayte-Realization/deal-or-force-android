@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using DealOrForce.Platform;
 using DealOrForce.Simulation;
 using Godot;
@@ -22,6 +24,7 @@ public partial class AndroidShellEntry : Control
     private Label _simProbeLabel;
     private Label _touchTelemetryLabel;
     private Button _probeButton;
+    private Button _tickButton;
     private Button _resetButton;
 
     private readonly Dictionary<TouchTapMode, Button> _modeButtons = new();
@@ -29,6 +32,8 @@ public partial class AndroidShellEntry : Control
     private StyleBoxFlat _modeActiveStyle;
 
     private TouchCameraAdapter _touchAdapter;
+    private Campaign _liveCampaign;
+    private double _lastTickMs;
     private Vector2 _virtualPanOffset;
     private float _virtualZoom = 1.0f;
     private float _virtualTiltPx;
@@ -41,6 +46,7 @@ public partial class AndroidShellEntry : Control
     public override void _Ready()
     {
         var profile = GodotPlatformBridge.Refresh(GetViewportRect().Size.Y);
+        EnsureAndroidBaseDirectory();
         GD.Print(GodotPlatformBridge.DescribeRuntimeSummary());
 
         BuildModePillStyles();
@@ -49,6 +55,35 @@ public partial class AndroidShellEntry : Control
         ApplySafeAreaLayout();
         RefreshModePillVisuals();
         RunCoreSimulationProbe();
+    }
+
+    /// <summary>
+    /// On Android Mono inside an APK, <see cref="AppContext.BaseDirectory"/> can be an empty string,
+    /// which causes <c>new DirectoryInfo(AppContext.BaseDirectory)</c> inside <see cref="GameDataLoader"/>
+    /// to throw <see cref="ArgumentException"/>. Anchor both <c>APP_CONTEXT_BASE_DIRECTORY</c> and
+    /// <see cref="Environment.CurrentDirectory"/> to the guaranteed writable app data directory.
+    /// </summary>
+    private static void EnsureAndroidBaseDirectory()
+    {
+        var writableRoot = GodotPlatformBridge.ResolveWritableDataRoot();
+        if (string.IsNullOrWhiteSpace(writableRoot)) return;
+        try
+        {
+            Directory.CreateDirectory(writableRoot);
+            if (string.IsNullOrWhiteSpace(AppContext.BaseDirectory))
+            {
+                AppDomain.CurrentDomain.SetData("APP_CONTEXT_BASE_DIRECTORY", writableRoot);
+            }
+            if (string.IsNullOrWhiteSpace(System.Environment.CurrentDirectory) ||
+                System.Environment.CurrentDirectory == "/")
+            {
+                System.Environment.CurrentDirectory = writableRoot;
+            }
+        }
+        catch (Exception ex)
+        {
+            GD.PushWarning($"[android-shell] Unable to anchor base directory '{writableRoot}': {ex.Message}");
+        }
     }
 
     public override void _Notification(int what)
@@ -286,19 +321,29 @@ public partial class AndroidShellEntry : Control
         {
             Name = "RunSimProbeButton",
             Text = "Re-run Core Sim Probe",
-            CustomMinimumSize = new Vector2(220f * fontScale, minTouchPx)
+            CustomMinimumSize = new Vector2(200f * fontScale, minTouchPx)
         };
-        _probeButton.AddThemeFontSizeOverride("font_size", (int)MathF.Round(15f * fontScale));
+        _probeButton.AddThemeFontSizeOverride("font_size", (int)MathF.Round(14f * fontScale));
         _probeButton.Pressed += RunCoreSimulationProbe;
         actions.AddChild(_probeButton);
+
+        _tickButton = new Button
+        {
+            Name = "TestThreeDayTickButton",
+            Text = "Test 3-Day Sim Tick",
+            CustomMinimumSize = new Vector2(190f * fontScale, minTouchPx)
+        };
+        _tickButton.AddThemeFontSizeOverride("font_size", (int)MathF.Round(14f * fontScale));
+        _tickButton.Pressed += RunThreeDaySimTick;
+        actions.AddChild(_tickButton);
 
         _resetButton = new Button
         {
             Name = "ResetTouchButton",
             Text = "Reset Touch View",
-            CustomMinimumSize = new Vector2(180f * fontScale, minTouchPx)
+            CustomMinimumSize = new Vector2(165f * fontScale, minTouchPx)
         };
-        _resetButton.AddThemeFontSizeOverride("font_size", (int)MathF.Round(15f * fontScale));
+        _resetButton.AddThemeFontSizeOverride("font_size", (int)MathF.Round(14f * fontScale));
         _resetButton.Pressed += () =>
         {
             _touchAdapter?.Cancel();
@@ -448,26 +493,68 @@ public partial class AndroidShellEntry : Control
         _probeRuns++;
         try
         {
-            var campaign = new Campaign(seed: 42);
-            var startDate = campaign.Date;
-            var clockDate = new GameDate(2024, 1, 1);
-            clockDate.Advance(24);
-            var fp = CampaignFingerprint.Of(campaign);
-
-            _simProbeLabel.Text = string.Create(CultureInfo.InvariantCulture,
-                $"Status: OK (Probe #{_probeRuns})\n" +
-                $"Campaign Seed: 42\n" +
-                $"Start Date: {startDate.Year}-{startDate.Month:00}-{startDate.Day:00}\n" +
-                $"GameDate +24h: {clockDate.Year}-{clockDate.Month:00}-{clockDate.Day:00}\n" +
-                $"Fingerprint: 0x{fp:X16}\n" +
-                $"GC Mode: Workstation (ServerGC={System.Runtime.GCSettings.IsServerGC})\n" +
-                $"Native Kernels: {(DealOrForce.Simulation.Kernels.NativeKernelsLoader.IsAvailable ? "Native" : "Managed C# Fallback")}");
+            EnsureAndroidBaseDirectory();
+            // If Mono Android leaves AppContext.BaseDirectory read-only/empty, pass default Defines directly.
+            var rules = string.IsNullOrWhiteSpace(AppContext.BaseDirectory) ? new Defines() : null;
+            _liveCampaign = new Campaign(seed: 42, scenarioRules: rules);
+            _liveCampaign.IsPaused = false;
+            _lastTickMs = 0.0;
+            RenderSimProbeOk("Boot OK");
         }
         catch (Exception ex)
         {
-            _simProbeLabel.Text = $"Status: ERROR\n{ex.GetType().Name}: {ex.Message}";
-            GD.PushError($"[android-shell] Core simulation probe failed: {ex}");
+            RenderSimProbeError("Boot probe", ex);
         }
+    }
+
+    private void RunThreeDaySimTick()
+    {
+        if (_simProbeLabel is null) return;
+        try
+        {
+            EnsureAndroidBaseDirectory();
+            if (_liveCampaign is null)
+            {
+                var rules = string.IsNullOrWhiteSpace(AppContext.BaseDirectory) ? new Defines() : null;
+                _liveCampaign = new Campaign(seed: 42, scenarioRules: rules);
+            }
+            _liveCampaign.IsPaused = false;
+            var sw = Stopwatch.StartNew();
+            for (var day = 0; day < 3; day++)
+            {
+                _liveCampaign.TickDay();
+            }
+            sw.Stop();
+            _lastTickMs = sw.Elapsed.TotalMilliseconds;
+            RenderSimProbeOk($"+3d Tick OK ({_lastTickMs:0.0} ms)");
+        }
+        catch (Exception ex)
+        {
+            RenderSimProbeError("3-Day tick", ex);
+        }
+    }
+
+    private void RenderSimProbeOk(string statusLabel)
+    {
+        var c = _liveCampaign;
+        var fp = CampaignFingerprint.Of(c);
+        var baseDirDisplay = string.IsNullOrWhiteSpace(AppContext.BaseDirectory) ? "<empty-fallback>" : AppContext.BaseDirectory;
+        _simProbeLabel.Text = string.Create(CultureInfo.InvariantCulture,
+            $"Status: {statusLabel} (Probe #{_probeRuns})\n" +
+            $"Campaign Seed: {c.Seed} | Elapsed: {c.ElapsedDays} d\n" +
+            $"Sim Date: {c.Date.Year}-{c.Date.Month:00}-{c.Date.Day:00}\n" +
+            $"Fingerprint: 0x{fp:X16}\n" +
+            $"GC Mode: {(System.Runtime.GCSettings.IsServerGC ? "Server" : "Workstation")} | Kernels: {(DealOrForce.Simulation.Kernels.NativeKernelsLoader.IsAvailable ? "Native" : "Managed C#")}\n" +
+            $"BaseDir: {baseDirDisplay}");
+    }
+
+    private void RenderSimProbeError(string context, Exception ex)
+    {
+        var frames = string.IsNullOrWhiteSpace(ex.StackTrace)
+            ? "(no stack trace)"
+            : string.Join("\n", ex.StackTrace.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)[..Math.Min(3, ex.StackTrace.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length)]);
+        _simProbeLabel.Text = $"Status: ERROR ({context})\n{ex.GetType().Name}: {ex.Message}\n{frames}";
+        GD.PushError($"[android-shell] {context} failed: {ex}");
     }
 
     private void RefreshTouchReadout()
