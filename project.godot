@@ -1,0 +1,42 @@
+; Engine configuration file.
+; Deal or Force — Thin-Shell Android Client (Variant B)
+; Shares the pure-C# simulation & platform core with deal-or-force-godot-4-8 via $(DoFCoreDir).
+
+config_version=5
+
+[application]
+
+config/name="Deal or Force Android"
+config/version="0.8.3.5"
+run/main_scene="res://Scenes/AndroidShell.tscn"
+config/features=PackedStringArray("4.8", "C#", "Mobile")
+boot_splash/show_image=false
+config/icon="res://icon.png"
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+window/handheld/orientation=0
+
+[dotnet]
+
+project/assembly_name="DealOrForceAndroid"
+
+[input_devices]
+
+pointing/emulate_mouse_from_touch=true
+
+[physics]
+
+3d/physics_engine="Jolt Physics"
+
+[rendering]
+
+renderer/rendering_method="mobile"
+renderer/rendering_method.mobile="mobile"
+textures/canvas_textures/default_texture_filter=2
+textures/vram_compression/import_etc2_astc=true
+textures/vram_compression/import_s3tc_bptc=false

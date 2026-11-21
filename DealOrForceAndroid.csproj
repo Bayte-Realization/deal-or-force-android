@@ -1,0 +1,58 @@
+<Project Sdk="Godot.NET.Sdk/4.8.0-beta.3">
+  <PropertyGroup>
+    <!--
+      Resolve the shared pure-C# simulation & platform core:
+      1. Explicit MSBuild property -p:DoFCoreDir=... or env DOF_CORE_DIR
+      2. Local git submodule at ./core (standalone clone / CI mode)
+      3. Sibling local checkout at ../deal-or-force-godot-4-8 (local dev workstation mode)
+    -->
+    <DoFCoreDir Condition="'$(DoFCoreDir)' == '' and '$(DOF_CORE_DIR)' != ''">$(DOF_CORE_DIR)</DoFCoreDir>
+    <DoFCoreDir Condition="'$(DoFCoreDir)' == '' and Exists('$(MSBuildProjectDirectory)\core\Scripts\Simulation\SimulationCore.cs')">$(MSBuildProjectDirectory)\core</DoFCoreDir>
+    <DoFCoreDir Condition="'$(DoFCoreDir)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\..\deal-or-force-godot-4-8'))</DoFCoreDir>
+  </PropertyGroup>
+
+  <Import Project="$(DoFCoreDir)\GameVersion.props" Condition="Exists('$(DoFCoreDir)\GameVersion.props')" />
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <RootNamespace>DealOrForce.AndroidShell</RootNamespace>
+    <AssemblyName>DealOrForceAndroid</AssemblyName>
+    <CodePage>65001</CodePage>
+    <EnableDefaultNoneItems>false</EnableDefaultNoneItems>
+    <UseSharedCompilation>false</UseSharedCompilation>
+    <RunAnalyzersDuringBuild>false</RunAnalyzersDuringBuild>
+    <DefineConstants>$(DefineConstants);DOF_ANDROID_SHELL</DefineConstants>
+
+    <!-- Mobile-safe GC & trimming policy (Decision-1: 96% Workstation GC, 97% untrimmed first APK). -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <PublishTrimmed>false</PublishTrimmed>
+
+    <DefaultItemExcludes>$(DefaultItemExcludes);build\**;Tools\**;core\**;.godot\**;.git\**;tmp\**;tmp_logs\**</DefaultItemExcludes>
+  </PropertyGroup>
+
+  <!-- Shared simulation dependencies (YamlDotNet, AllowUnsafeBlocks, DealOrForce.Rules.fsproj). -->
+  <Import Project="$(DoFCoreDir)\Scripts\Simulation\StructuredData.Dependencies.props" />
+
+  <ItemGroup>
+    <!-- Pure-C# simulation core (zero Godot dependencies). -->
+    <Compile Include="$(DoFCoreDir)\Scripts\Simulation\**\*.cs"
+             Exclude="$(DoFCoreDir)\Scripts\Simulation\**\bin\**;$(DoFCoreDir)\Scripts\Simulation\**\obj\**"
+             Link="Core\Simulation\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="$(DoFCoreDir)\Scripts\Modding\ModContracts.cs" Link="Core\Modding\ModContracts.cs" />
+    <Compile Include="$(DoFCoreDir)\Scripts\Modding\ModOperations.cs" Link="Core\Modding\ModOperations.cs" />
+
+    <!-- Shared mobile platform profile, deterministic touch gesture math, and Godot adapters. -->
+    <Compile Include="$(DoFCoreDir)\Scripts\Platform\PlatformProfile.cs" Link="Core\Platform\PlatformProfile.cs" />
+    <Compile Include="$(DoFCoreDir)\Scripts\Platform\TouchGestureMath.cs" Link="Core\Platform\TouchGestureMath.cs" />
+    <Compile Include="$(DoFCoreDir)\Scripts\Platform\GodotPlatformBridge.cs" Link="Core\Platform\GodotPlatformBridge.cs" />
+    <Compile Include="$(DoFCoreDir)\Scripts\Input\TouchCameraAdapter.cs" Link="Core\Input\TouchCameraAdapter.cs" />
+    <Compile Include="$(DoFCoreDir)\Scripts\GamePaths.cs" Link="Core\GamePaths.cs" />
+  </ItemGroup>
+
+  <Target Name="VerifyDoFCoreDir" BeforeTargets="BeforeBuild">
+    <Error Condition="!Exists('$(DoFCoreDir)\Scripts\Simulation\SimulationCore.cs')"
+           Text="Deal or Force core repository not found at '$(DoFCoreDir)'. Initialize the 'core' submodule or pass -p:DoFCoreDir=&lt;path-to-deal-or-force-godot-4-8&gt;." />
+  </Target>
+</Project>

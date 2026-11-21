@@ -1,0 +1,29 @@
+# Godot 4.x
+.godot/
+*.translation
+
+# .NET / C#
+bin/
+obj/
+*.user
+*.suo
+.vs/
+
+# Build & scratch outputs
+build/
+tmp/
+tmp_logs/
+*.apk
+*.aab
+*.idsig
+
+# Signing secrets (never commit keystores!)
+*.keystore
+*.jks
+*.p12
+local.properties
+
+# Local assistant/editor metadata
+.fennara/
+.cursor/
+.agents/
