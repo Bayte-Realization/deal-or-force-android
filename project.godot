@@ -11,7 +11,9 @@ config/name="Deal or Force"
 config/version="0.8.3.5"
 run/main_scene="res://Scenes/AndroidBoot.tscn"
 config/features=PackedStringArray("4.8", "C#", "Mobile")
-boot_splash/show_image=false
+boot_splash/show_image=true
+boot_splash/image="res://assets_android/android_boot_splash.png"
+boot_splash/bg_color=Color(0.09, 0.086, 0.082, 1)
 config/icon="res://icon.png"
 
 [autoload]
