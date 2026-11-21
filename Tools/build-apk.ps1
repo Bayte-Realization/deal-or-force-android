@@ -99,12 +99,16 @@ if (-not $androidSdk) { throw 'Android SDK not found (install SDK Platform 35 + 
 if (-not (Test-Path -LiteralPath (Join-Path $templateDir 'android_debug.apk'))) {
     throw "Godot 4.8.beta3.mono Android export templates missing in $templateDir."
 }
-$workloadOut = (& dotnet workload list 2>&1) -join "`n"
-if ($workloadOut -notmatch '(?m)^\s*android\s+') {
-    throw '.NET android workload is not installed. Run: "C:\Program Files\dotnet\dotnet.exe" workload install android'
+if (-not $Godot -or -not (Test-Path -LiteralPath $Godot)) {
+    $autoGodot = 'C:\GodotEngineNet 4.8-Beta3\Godot_v4.8-beta3_mono_win64_console.exe'
+    if (Test-Path -LiteralPath $autoGodot) { $Godot = $autoGodot }
 }
 if (-not $Godot -or -not (Test-Path -LiteralPath $Godot)) {
     throw 'Pass -Godot <matching Godot 4.8.beta3 .NET executable> or set GODOT_EXECUTABLE.'
+}
+if (-not [IO.Path]::GetFileName($Godot).EndsWith('_console.exe', [StringComparison]::OrdinalIgnoreCase)) {
+    $consoleGodot = $Godot.Substring(0, $Godot.Length - 4) + '_console.exe'
+    if (Test-Path -LiteralPath $consoleGodot -PathType Leaf) { $Godot = $consoleGodot }
 }
 
 # 3. Compile managed assembly first
