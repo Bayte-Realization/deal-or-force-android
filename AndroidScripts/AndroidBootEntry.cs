@@ -1,0 +1,386 @@
+using System;
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using System.Threading;
+using System.Threading.Tasks;
+using DealOrForce.Platform;
+using Godot;
+
+namespace DealOrForce.AndroidShell;
+
+/// <summary>
+/// Primary Android entrypoint (<c>res://Scenes/AndroidBoot.tscn</c>).
+/// Anchors <see cref="AppContext.BaseDirectory"/> to the writable Android sandbox (<c>user://</c>),
+/// extracts the version-stamped <c>res://android_game_fs.zip</c> once into <c>user://game/</c>
+/// using streaming I/O (safe on 4-6 GB phones), and transitions smoothly into the real
+/// <c>res://Scenes/MainMenu.tscn</c> -> 2024 Campaign!
+/// </summary>
+public partial class AndroidBootEntry : Control
+{
+    private const string MainMenuScenePath = "res://Scenes/MainMenu.tscn";
+    private const string DiagnosticShellScenePath = "res://Scenes/AndroidShell.tscn";
+    private const string DataZipResPath = "res://android_game_fs.zip";
+    private const string DataVersionResPath = "res://android_game_fs.version";
+    private const string StampFileName = ".android_pack_version";
+
+    private MarginContainer _safeMargin;
+    private Label _titleLabel;
+    private Label _statusLabel;
+    private ProgressBar _progressBar;
+    private Label _detailLabel;
+    private Button _retryButton;
+    private Button _diagButton;
+
+    private volatile int _extractedFiles;
+    private volatile int _totalFiles;
+    private volatile string _phaseText = "Initializing Android environment...";
+    private volatile bool _extractionDone;
+    private volatile bool _extractionSucceeded;
+    private volatile string _extractionError = "";
+    private bool _transitioning;
+
+    public override void _Ready()
+    {
+        var profile = GodotPlatformBridge.Refresh(GetViewportRect().Size.Y);
+        AnchorAndroidFileSystem();
+        GD.Print(GodotPlatformBridge.DescribeRuntimeSummary());
+
+        BuildBootUi(profile);
+        ApplySafeArea();
+        StartBootstrap();
+    }
+
+    public override void _Notification(int what)
+    {
+        if (what == NotificationResized && _safeMargin is not null)
+        {
+            GodotPlatformBridge.Refresh(GetViewportRect().Size.Y);
+            ApplySafeArea();
+        }
+    }
+
+    public override void _Process(double delta)
+    {
+        if (_transitioning) return;
+
+        if (_progressBar is not null && _totalFiles > 0)
+        {
+            _progressBar.MaxValue = _totalFiles;
+            _progressBar.Value = _extractedFiles;
+        }
+        if (_statusLabel is not null)
+        {
+            _statusLabel.Text = _phaseText;
+        }
+        if (_detailLabel is not null && _totalFiles > 0 && !_extractionDone)
+        {
+            var pct = Math.Clamp(100.0 * _extractedFiles / Math.Max(1, _totalFiles), 0.0, 100.0);
+            _detailLabel.Text = string.Create(CultureInfo.InvariantCulture,
+                $"{_extractedFiles} / {_totalFiles} files ({pct:0}%)");
+        }
+
+        if (_extractionDone)
+        {
+            if (_extractionSucceeded)
+            {
+                _transitioning = true;
+                if (_statusLabel is not null) _statusLabel.Text = "Launching Deal or Force...";
+                if (_progressBar is not null)
+                {
+                    _progressBar.MaxValue = 100;
+                    _progressBar.Value = 100;
+                }
+                CallDeferred(nameof(LaunchMainMenu));
+            }
+            else if (_retryButton is not null && !_retryButton.Visible)
+            {
+                _retryButton.Visible = true;
+                if (_detailLabel is not null) _detailLabel.Text = _extractionError;
+            }
+        }
+    }
+
+    private void LaunchMainMenu()
+    {
+        if (!ResourceLoader.Exists(MainMenuScenePath))
+        {
+            _transitioning = false;
+            _extractionSucceeded = false;
+            _extractionError = $"Missing {MainMenuScenePath}; run Tools/sync-core.ps1 before export.";
+            if (_detailLabel is not null) _detailLabel.Text = _extractionError;
+            if (_retryButton is not null) _retryButton.Visible = true;
+            return;
+        }
+        var err = GetTree().ChangeSceneToFile(MainMenuScenePath);
+        if (err != Error.Ok)
+        {
+            _transitioning = false;
+            _extractionSucceeded = false;
+            _extractionError = $"ChangeSceneToFile({MainMenuScenePath}) returned {err}.";
+            if (_detailLabel is not null) _detailLabel.Text = _extractionError;
+            if (_retryButton is not null) _retryButton.Visible = true;
+        }
+    }
+
+    private void StartBootstrap()
+    {
+        _extractionDone = false;
+        _extractionSucceeded = false;
+        _extractionError = "";
+        _extractedFiles = 0;
+        _totalFiles = 0;
+        if (_retryButton is not null) _retryButton.Visible = false;
+
+        var writableRoot = AnchorAndroidFileSystem();
+        var gameDir = Path.Combine(writableRoot, "game");
+        var stampPath = Path.Combine(gameDir, StampFileName);
+        var expectedVersion = Godot.FileAccess.FileExists(DataVersionResPath)
+            ? Godot.FileAccess.GetFileAsString(DataVersionResPath).Trim()
+            : "dev";
+
+        // Fast path: already extracted for this build version!
+        if (File.Exists(stampPath) &&
+            File.Exists(Path.Combine(gameDir, "map_data", "definition.csv")) &&
+            string.Equals(File.ReadAllText(stampPath).Trim(), expectedVersion, StringComparison.Ordinal))
+        {
+            _phaseText = "Game data ready. Starting...";
+            _extractionSucceeded = true;
+            _extractionDone = true;
+            return;
+        }
+
+        if (!Godot.FileAccess.FileExists(DataZipResPath))
+        {
+            // Desktop editor/dev fallback if running straight out of a tree with game/ already on disk
+            if (Directory.Exists(gameDir) && File.Exists(Path.Combine(gameDir, "map_data", "definition.csv")))
+            {
+                _phaseText = "Using local game/ data...";
+                _extractionSucceeded = true;
+                _extractionDone = true;
+                return;
+            }
+            _phaseText = "Android game data archive not found";
+            _extractionError = $"Missing {DataZipResPath}. Run Tools/sync-core.ps1 before building the APK.";
+            _extractionSucceeded = false;
+            _extractionDone = true;
+            return;
+        }
+
+        // Stream res://android_game_fs.zip to a temp file in user:// on the main thread?
+        // Godot FileAccess is thread-safe for reading distinct files; stream in 1 MB chunks on a worker task.
+        _phaseText = "First launch: preparing world data...";
+        Task.Run(() => ExtractPackWorker(writableRoot, gameDir, stampPath, expectedVersion));
+    }
+
+    private void ExtractPackWorker(string writableRoot, string gameDir, string stampPath, string expectedVersion)
+    {
+        var tempZip = Path.Combine(writableRoot, ".android_game_fs.tmp.zip");
+        try
+        {
+            Directory.CreateDirectory(writableRoot);
+            _phaseText = "First launch: staging data archive...";
+
+            using (var src = Godot.FileAccess.Open(DataZipResPath, Godot.FileAccess.ModeFlags.Read))
+            {
+                if (src is null)
+                    throw new IOException($"Godot.FileAccess.Open({DataZipResPath}) failed: {Godot.FileAccess.GetOpenError()}");
+
+                var totalBytes = (long)src.GetLength();
+                const int chunkSize = 1024 * 1024; // 1 MB streaming buffer (low RAM peak on 4 GB phones)
+                long copied = 0;
+                using var dst = File.Create(tempZip);
+                while (copied < totalBytes)
+                {
+                    var toRead = (int)Math.Min(chunkSize, totalBytes - copied);
+                    var buffer = src.GetBuffer(toRead);
+                    if (buffer is null || buffer.Length == 0) break;
+                    dst.Write(buffer, 0, buffer.Length);
+                    copied += buffer.Length;
+                }
+            }
+
+            _phaseText = "First launch: unpacking world map & data...";
+            Directory.CreateDirectory(gameDir);
+
+            using (var archive = ZipFile.OpenRead(tempZip))
+            {
+                _totalFiles = archive.Entries.Count;
+                var fullGameRoot = Path.GetFullPath(gameDir) + Path.DirectorySeparatorChar;
+                var count = 0;
+                foreach (var entry in archive.Entries)
+                {
+                    count++;
+                    if (string.IsNullOrEmpty(entry.Name))
+                    {
+                        Interlocked.Exchange(ref _extractedFiles, count);
+                        continue;
+                    }
+                    var rel = entry.FullName.Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar);
+                    var destPath = Path.GetFullPath(Path.Combine(gameDir, rel));
+                    if (!destPath.StartsWith(fullGameRoot, StringComparison.Ordinal))
+                        continue;
+
+                    var parent = Path.GetDirectoryName(destPath);
+                    if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+                    entry.ExtractToFile(destPath, overwrite: true);
+                    if ((count & 31) == 0 || count == _totalFiles)
+                        Interlocked.Exchange(ref _extractedFiles, count);
+                }
+            }
+
+            File.WriteAllText(stampPath, expectedVersion);
+            _phaseText = "World data ready!";
+            _extractionSucceeded = true;
+        }
+        catch (Exception ex)
+        {
+            _phaseText = "First-boot extraction failed";
+            _extractionError = $"{ex.GetType().Name}: {ex.Message}";
+            GD.PushError($"[android-boot] Data extraction failed: {ex}");
+            _extractionSucceeded = false;
+        }
+        finally
+        {
+            try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
+            _extractionDone = true;
+        }
+    }
+
+    internal static string AnchorAndroidFileSystem()
+    {
+        var writableRoot = ProjectSettings.GlobalizePath("user://");
+        if (string.IsNullOrWhiteSpace(writableRoot))
+            writableRoot = GodotPlatformBridge.ResolveWritableDataRoot();
+
+        try
+        {
+            Directory.CreateDirectory(writableRoot);
+            if (OS.HasFeature("mobile") || OS.GetName() is "Android" or "iOS" ||
+                string.IsNullOrWhiteSpace(AppContext.BaseDirectory))
+            {
+                AppDomain.CurrentDomain.SetData("APP_CONTEXT_BASE_DIRECTORY", writableRoot);
+                System.Environment.CurrentDirectory = writableRoot;
+            }
+        }
+        catch (Exception ex)
+        {
+            GD.PushWarning($"[android-boot] BaseDirectory anchor warning: {ex.Message}");
+        }
+        return writableRoot;
+    }
+
+    private void BuildBootUi(PlatformProfile profile)
+    {
+        var bg = new ColorRect { Color = new Color(0.07f, 0.09f, 0.12f, 1f) };
+        bg.SetAnchorsPreset(LayoutPreset.FullRect);
+        AddChild(bg);
+
+        _safeMargin = new MarginContainer();
+        _safeMargin.SetAnchorsPreset(LayoutPreset.FullRect);
+        AddChild(_safeMargin);
+
+        var center = new CenterContainer();
+        _safeMargin.AddChild(center);
+
+        var fontScale = Math.Clamp(profile.UiScaleFactor, 1.0f, 1.4f);
+        var minBtnH = MathF.Max(48f, PlatformProfile.ClampTouchTarget(48f, profile));
+
+        var card = new PanelContainer { CustomMinimumSize = new Vector2(560f, 0f) };
+        card.AddThemeStyleboxOverride("panel", new StyleBoxFlat
+        {
+            BgColor = new Color(0.11f, 0.13f, 0.17f, 0.98f),
+            BorderColor = new Color(0.55f, 0.45f, 0.24f, 0.90f),
+            BorderWidthLeft = 1,
+            BorderWidthTop = 2,
+            BorderWidthRight = 1,
+            BorderWidthBottom = 1,
+            CornerRadiusTopLeft = 8,
+            CornerRadiusTopRight = 8,
+            CornerRadiusBottomLeft = 8,
+            CornerRadiusBottomRight = 8,
+            ContentMarginLeft = 24,
+            ContentMarginRight = 24,
+            ContentMarginTop = 20,
+            ContentMarginBottom = 20
+        });
+        center.AddChild(card);
+
+        var box = new VBoxContainer();
+        box.AddThemeConstantOverride("separation", 12);
+        card.AddChild(box);
+
+        _titleLabel = new Label
+        {
+            Text = "DEAL OR FORCE",
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        _titleLabel.AddThemeFontSizeOverride("font_size", (int)MathF.Round(26f * fontScale));
+        _titleLabel.AddThemeColorOverride("font_color", new Color(0.94f, 0.86f, 0.66f));
+        box.AddChild(_titleLabel);
+
+        _statusLabel = new Label
+        {
+            Text = _phaseText,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            AutowrapMode = TextServer.AutowrapMode.WordSmart
+        };
+        _statusLabel.AddThemeFontSizeOverride("font_size", (int)MathF.Round(15f * fontScale));
+        _statusLabel.AddThemeColorOverride("font_color", new Color(0.88f, 0.90f, 0.94f));
+        box.AddChild(_statusLabel);
+
+        _progressBar = new ProgressBar
+        {
+            MinValue = 0,
+            MaxValue = 100,
+            Value = 0,
+            ShowPercentage = false,
+            CustomMinimumSize = new Vector2(0f, 14f)
+        };
+        box.AddChild(_progressBar);
+
+        _detailLabel = new Label
+        {
+            Text = string.Create(CultureInfo.InvariantCulture,
+                $"{profile.FormFactor} ({profile.ScreenDiagonalInches:0.0}\") · {profile.GraphicsQualityTier}"),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            AutowrapMode = TextServer.AutowrapMode.WordSmart
+        };
+        _detailLabel.AddThemeFontSizeOverride("font_size", (int)MathF.Round(12f * fontScale));
+        _detailLabel.AddThemeColorOverride("font_color", new Color(0.68f, 0.72f, 0.78f));
+        box.AddChild(_detailLabel);
+
+        var btnRow = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.Center };
+        btnRow.AddThemeConstantOverride("separation", 12);
+        box.AddChild(btnRow);
+
+        _retryButton = new Button
+        {
+            Text = "Retry",
+            Visible = false,
+            CustomMinimumSize = new Vector2(140f, minBtnH)
+        };
+        _retryButton.Pressed += StartBootstrap;
+        btnRow.AddChild(_retryButton);
+
+        _diagButton = new Button
+        {
+            Text = "Diagnostics",
+            CustomMinimumSize = new Vector2(150f, minBtnH)
+        };
+        _diagButton.Pressed += () => GetTree().ChangeSceneToFile(DiagnosticShellScenePath);
+        btnRow.AddChild(_diagButton);
+    }
+
+    private void ApplySafeArea()
+    {
+        if (_safeMargin is null) return;
+        var vp = GetViewportRect().Size;
+        var usable = PlatformProfile.Current.SafeArea.ApplyToViewport(vp.X, vp.Y);
+        const int pad = 16;
+        _safeMargin.AddThemeConstantOverride("margin_left", Math.Max(pad, (int)MathF.Ceiling(usable.X) + pad));
+        _safeMargin.AddThemeConstantOverride("margin_top", Math.Max(pad, (int)MathF.Ceiling(usable.Y) + pad));
+        _safeMargin.AddThemeConstantOverride("margin_right", Math.Max(pad, (int)MathF.Ceiling(vp.X - (usable.X + usable.Width)) + pad));
+        _safeMargin.AddThemeConstantOverride("margin_bottom", Math.Max(pad, (int)MathF.Ceiling(vp.Y - (usable.Y + usable.Height)) + pad));
+    }
+}

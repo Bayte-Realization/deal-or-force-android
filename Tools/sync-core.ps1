@@ -1,15 +1,19 @@
-﻿# Deal or Force Android Thin-Shell — Core Sync & Submodule Helper
+﻿# Deal or Force Android Thin-Shell — Core Sync, Staging & First-Boot Pack Builder
 #
 # Resolves $(DoFCoreDir) (either ./core git submodule or sibling ../deal-or-force-godot-4-8),
-# verifies all required pure-C# simulation & platform files exist, and optionally initializes
-# or updates the `core` git submodule.
+# mirrors gitignored Scripts/, core Scenes/*.tscn, and Godot res:// game/{gfx,fonts,shaders,sound},
+# and builds android_game_fs.zip (+ android_game_fs.version) for fast first-boot extraction
+# into OS.GetUserDataDir()/game on Android!
 #
 # Compatible with both Windows PowerShell 5.1 and pwsh 7+.
 
 param(
     [string]$CoreDir = $env:DOF_CORE_DIR,
     [string]$InitSubmoduleUrl,
-    [switch]$UpdateSubmodule
+    [switch]$UpdateSubmodule,
+    [switch]$VerifyOnly,
+    [switch]$IncludeMusic,
+    [switch]$ForceRepackZip
 )
 
 $ErrorActionPreference = 'Stop'
@@ -53,42 +57,41 @@ if ($CoreDir) {
 
 $required = @(
     'GameVersion.props',
+    'Scenes\MainMenu.tscn',
+    'Scenes\Main.tscn',
+    'Scripts\DealOrForceGame.cs',
+    'Scripts\MainMenuScene.cs',
     'Scripts\GamePaths.cs',
     'Scripts\Simulation\SimulationCore.cs',
     'Scripts\Simulation\StructuredData.Dependencies.props',
-    'Scripts\Modding\ModContracts.cs',
-    'Scripts\Modding\ModOperations.cs',
     'Scripts\Rules\DealOrForce.Rules.fsproj',
     'Scripts\Platform\PlatformProfile.cs',
     'Scripts\Platform\TouchTapMode.cs',
     'Scripts\Platform\TouchGestureMath.cs',
     'Scripts\Platform\MobileTextAdapter.cs',
     'Scripts\Platform\GodotPlatformBridge.cs',
-    'Scripts\Input\TouchCameraAdapter.cs'
+    'Scripts\Input\TouchCameraAdapter.cs',
+    'game\map_data\definition.csv'
 )
 
 Write-Host ''
-Write-Host '=== Deal or Force Android: Core Link Check ===' -ForegroundColor Cyan
+Write-Host '=== Deal or Force Android: Core Link & Staging ===' -ForegroundColor Cyan
 Write-Host "Shell root : $shellRoot" -ForegroundColor DarkGray
 Write-Host "DoFCoreDir : $resolvedCore" -ForegroundColor DarkGray
 
 $missing = @()
 foreach ($rel in $required) {
     $full = Join-Path $resolvedCore $rel
-    if (Test-Path -LiteralPath $full) {
-        Write-Host ("  [OK]   $rel") -ForegroundColor Green
-    } else {
+    if (-not (Test-Path -LiteralPath $full)) {
         Write-Host ("  [MISS] $rel") -ForegroundColor Red
         $missing += $rel
     }
 }
-
 if ($missing.Count -gt 0) {
-    Write-Host ''
-    throw "Core verification failed ($($missing.Count) missing files under $resolvedCore). Pass -CoreDir <path> or -InitSubmoduleUrl <git-url>."
+    throw "Core verification failed ($($missing.Count) missing files under $resolvedCore)."
 }
 
-$coreCommit = ''
+$coreCommit = 'local'
 if (Test-Path -LiteralPath (Join-Path $resolvedCore '.git')) {
     $prevErr = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
@@ -98,8 +101,110 @@ if (Test-Path -LiteralPath (Join-Path $resolvedCore '.git')) {
         $ErrorActionPreference = $prevErr
     }
 }
-if ($coreCommit) {
-    Write-Host "Core HEAD  : $coreCommit" -ForegroundColor Cyan
+$gameVersion = ([xml](Get-Content -LiteralPath (Join-Path $resolvedCore 'GameVersion.props') -Raw)).Project.PropertyGroup.Version
+Write-Host "Core HEAD  : $coreCommit (v$gameVersion)" -ForegroundColor Cyan
+
+if ($VerifyOnly) {
+    Write-Host 'Core link verified cleanly (-VerifyOnly).' -ForegroundColor Green
+    exit 0
 }
-Write-Host 'Core link verified cleanly.' -ForegroundColor Green
+
+function Sync-Mirror([string]$Source, [string]$Dest, [string[]]$ExcludeDirs = @(), [string[]]$ExcludeFiles = @()) {
+    New-Item -ItemType Directory -Force -Path $Dest | Out-Null
+    $rcArgs = @($Source, $Dest, '/MIR', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/R:2', '/W:1')
+    if ($ExcludeDirs.Count -gt 0) { $rcArgs += '/XD'; $rcArgs += $ExcludeDirs }
+    if ($ExcludeFiles.Count -gt 0) { $rcArgs += '/XF'; $rcArgs += $ExcludeFiles }
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & robocopy @rcArgs | Out-Null
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+    if ($code -ge 8) { throw "robocopy failed syncing $Source -> $Dest (exit $code)" }
+}
+
+# 1. Sync core Scripts/ (gitignored) so res://Scripts/*.cs and C# globs match 1:1
+Write-Host '== 1/4 syncing Scripts/ (gitignored) ==' -ForegroundColor Cyan
+Sync-Mirror (Join-Path $resolvedCore 'Scripts') (Join-Path $shellRoot 'Scripts') -ExcludeDirs @('Rules', 'bin', 'obj', 'tmp', 'tmp_logs') -ExcludeFiles @('*.bak', '*.tmp')
+
+# 2. Sync core Scenes/*.tscn (gitignored; preserve AndroidBoot.tscn & AndroidShell.tscn)
+Write-Host '== 2/4 syncing core Scenes/*.tscn (gitignored) ==' -ForegroundColor Cyan
+foreach ($scene in @('MainMenu.tscn', 'Main.tscn', 'ScenarioMapEditor.tscn')) {
+    $srcScene = Join-Path (Join-Path $resolvedCore 'Scenes') $scene
+    if (Test-Path -LiteralPath $srcScene) {
+        Copy-Item -LiteralPath $srcScene -Destination (Join-Path (Join-Path $shellRoot 'Scenes') $scene) -Force
+    }
+}
+
+# 3. Sync Godot res:// asset folders under game/ (gfx, fonts, shaders, sound; optional music)
+Write-Host '== 3/4 syncing res:// game assets (gfx, fonts, shaders, sound) ==' -ForegroundColor Cyan
+$resSubfolders = @('gfx', 'fonts', 'shaders', 'sound')
+if ($IncludeMusic) { $resSubfolders += 'music' }
+foreach ($sub in $resSubfolders) {
+    $srcSub = Join-Path (Join-Path $resolvedCore 'game') $sub
+    if (Test-Path -LiteralPath $srcSub) {
+        Sync-Mirror $srcSub (Join-Path (Join-Path $shellRoot 'game') $sub) -ExcludeFiles @('*.import', '*.bak', '*.tmp')
+    }
+}
+
+# 4. Pack android_game_fs.zip (+ android_game_fs.version) for first-boot System.IO extraction
+Write-Host '== 4/4 building res://android_game_fs.zip for Android first-boot unpack ==' -ForegroundColor Cyan
+$zipPath = Join-Path $shellRoot 'android_game_fs.zip'
+$verPath = Join-Path $shellRoot 'android_game_fs.version'
+$coreGameDir = Join-Path $resolvedCore 'game'
+
+$excludedTopDirs = @('extensions')
+if (-not $IncludeMusic) { $excludedTopDirs += 'music' }
+
+# Gather files deterministically
+$packFiles = New-Object System.Collections.Generic.List[IO.FileInfo]
+foreach ($dir in Get-ChildItem -LiteralPath $coreGameDir -Directory) {
+    if ($excludedTopDirs -contains $dir.Name) { continue }
+    foreach ($f in Get-ChildItem -LiteralPath $dir.FullName -Recurse -File) {
+        if ($f.Extension -in @('.import', '.bak', '.tmp', '.dll', '.exe', '.pdb')) { continue }
+        $packFiles.Add($f)
+    }
+}
+foreach ($f in Get-ChildItem -LiteralPath $coreGameDir -File) {
+    if ($f.Extension -in @('.import', '.bak', '.tmp', '.dll', '.exe', '.pdb')) { continue }
+    $packFiles.Add($f)
+}
+
+$totalBytes = ($packFiles | Measure-Object -Property Length -Sum).Sum
+$stamp = "$gameVersion-$coreCommit-$($packFiles.Count)-$totalBytes-music$([int][bool]$IncludeMusic)"
+$existingStamp = if (Test-Path -LiteralPath $verPath) { (Get-Content -LiteralPath $verPath -Raw).Trim() } else { '' }
+
+if (-not $ForceRepackZip -and (Test-Path -LiteralPath $zipPath) -and ($existingStamp -eq $stamp)) {
+    $zipMb = [math]::Round((Get-Item -LiteralPath $zipPath).Length / 1MB, 1)
+    Write-Host "  android_game_fs.zip up-to-date ($zipMb MB, $($packFiles.Count) files, stamp=$stamp)" -ForegroundColor Green
+} else {
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $tmpZip = $zipPath + '.tmp'
+    if (Test-Path -LiteralPath $tmpZip) { Remove-Item -LiteralPath $tmpZip -Force }
+    $archive = [System.IO.Compression.ZipFile]::Open($tmpZip, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        $baseLen = $coreGameDir.Length + 1
+        foreach ($f in $packFiles) {
+            $entryName = $f.FullName.Substring($baseLen).Replace('\', '/')
+            # Store already-compressed media without wasting CPU; deflate JSON/CSV/shaders quickly
+            $level = if ($f.Extension.ToLowerInvariant() -in @('.png', '.jpg', '.jpeg', '.webp', '.ogg', '.mp3')) {
+                [System.IO.Compression.CompressionLevel]::NoCompression
+            } else {
+                [System.IO.Compression.CompressionLevel]::Fastest
+            }
+            $null = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $f.FullName, $entryName, $level)
+        }
+    } finally {
+        $archive.Dispose()
+    }
+    Move-Item -LiteralPath $tmpZip -Destination $zipPath -Force
+    [IO.File]::WriteAllText($verPath, $stamp + "`n", [Text.UTF8Encoding]::new($false))
+    $zipMb = [math]::Round((Get-Item -LiteralPath $zipPath).Length / 1MB, 1)
+    Write-Host "  packed android_game_fs.zip ($zipMb MB, $($packFiles.Count) files, stamp=$stamp)" -ForegroundColor Green
+}
+
+Write-Host 'Core sync complete.' -ForegroundColor Green
 exit 0

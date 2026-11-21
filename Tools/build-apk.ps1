@@ -1,8 +1,9 @@
-﻿# Deal or Force Android Thin-Shell — APK / AAB Export & ADB Install Script
+﻿# Deal or Force Android Thin-Shell — Playable APK / AAB Export & ADB Install Script
 #
-# Pins 64-bit .NET SDK + JDK 17 ahead of PATH, verifies the shared core via sync-core.ps1,
-# builds DealOrForceAndroid.csproj, exports Debug APK or Release AAB via Godot 4.8 headless,
-# and optionally installs/launches via adb.
+# Pins 64-bit .NET SDK + JDK 17 ahead of PATH, runs sync-core.ps1 (staging Scripts/, Scenes/,
+# res:// assets, and android_game_fs.zip), builds DealOrForceAndroid.csproj, imports assets
+# with Godot 4.8.beta3 headless, exports signed Debug APK or Release AAB, and optionally
+# installs/launches via adb.
 #
 # Compatible with both Windows PowerShell 5.1 and pwsh 7+.
 
@@ -13,6 +14,8 @@ param(
     [switch]$Install,
     [switch]$Launch,
     [string]$DeviceSerial,
+    [switch]$SkipSync,
+    [switch]$IncludeMusic,
     [switch]$DryRun
 )
 
@@ -70,11 +73,15 @@ if ($androidSdk) {
     if (Test-Path -LiteralPath $pt) { $env:PATH = "$pt;$env:PATH" }
 }
 
-# 2. Verify shared core
+# 2. Sync shared core + pack android_game_fs.zip
 $syncArgs = @{}
 if ($CoreDir) { $syncArgs['CoreDir'] = $CoreDir }
-& (Join-Path $PSScriptRoot 'sync-core.ps1') @syncArgs
-if ($LASTEXITCODE -ne 0) { throw 'Core sync check failed.' }
+if ($DryRun) { $syncArgs['VerifyOnly'] = $true }
+if ($IncludeMusic) { $syncArgs['IncludeMusic'] = $true }
+if (-not $SkipSync) {
+    & (Join-Path $PSScriptRoot 'sync-core.ps1') @syncArgs
+    if ($LASTEXITCODE -ne 0) { throw 'Core sync failed.' }
+}
 
 $preset = if ($Release) { 'Android (Release AAB)' } else { 'Android (Debug APK)' }
 $outRel = if ($Release) { 'build\android\DealOrForce-release.aab' } else { 'build\android\DealOrForce-debug.apk' }
@@ -82,7 +89,7 @@ $artifactPath = Join-Path $shellRoot $outRel
 $templateDir = Join-Path $env:APPDATA 'Godot\export_templates\4.8.beta3.mono'
 
 Write-Host ''
-Write-Host '=== Deal or Force Android Thin-Shell Build ===' -ForegroundColor Cyan
+Write-Host '=== Deal or Force Android Playable Build ===' -ForegroundColor Cyan
 Write-Host "  Preset   : $preset" -ForegroundColor DarkGray
 Write-Host "  Output   : $artifactPath" -ForegroundColor DarkGray
 Write-Host "  JDK 17   : $(if ($jdk17Home) { $jdk17Home } else { 'MISSING' })" -ForegroundColor DarkGray
@@ -95,10 +102,11 @@ if ($DryRun) {
 }
 
 if (-not $jdk17Home) { throw 'JDK 17 is required for Android exports (winget install Microsoft.OpenJDK.17).' }
-if (-not $androidSdk) { throw 'Android SDK not found (install SDK Platform 35 + Build-Tools 35.0.1 + platform-tools and set ANDROID_HOME).' }
+if (-not $androidSdk) { throw 'Android SDK not found (install SDK Platform 36 + Build-Tools 36.1.0 + platform-tools and set ANDROID_HOME).' }
 if (-not (Test-Path -LiteralPath (Join-Path $templateDir 'android_debug.apk'))) {
     throw "Godot 4.8.beta3.mono Android export templates missing in $templateDir."
 }
+
 if (-not $Godot -or -not (Test-Path -LiteralPath $Godot)) {
     $autoGodot = 'C:\GodotEngineNet 4.8-Beta3\Godot_v4.8-beta3_mono_win64_console.exe'
     if (Test-Path -LiteralPath $autoGodot) { $Godot = $autoGodot }
@@ -119,12 +127,16 @@ Write-Host '== compiling DealOrForceAndroid.csproj ==' -ForegroundColor Cyan
 & dotnet @buildArgs
 if ($LASTEXITCODE -ne 0) { throw "dotnet build failed (exit $LASTEXITCODE)." }
 
-# 4. Export APK/AAB
+# 4. Import assets + export APK/AAB
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $artifactPath) | Out-Null
 $mode = if ($Release) { '--export-release' } else { '--export-debug' }
 $prevPref = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
 try {
+    Write-Host '== importing synced res:// assets via Godot headless ==' -ForegroundColor Cyan
+    & $Godot --headless --editor --path $shellRoot --import 2>&1 | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "Godot asset import failed with exit code $LASTEXITCODE." }
+
     Write-Host "== exporting via Godot ($mode) ==" -ForegroundColor Cyan
     & $Godot --headless --path $shellRoot $mode $preset $artifactPath 2>&1 | Out-Host
     $exportExit = $LASTEXITCODE
@@ -148,7 +160,7 @@ if ($Install) {
     if ($DeviceSerial) { $adbArgs += @('-s', $DeviceSerial) }
     $adbArgs += @('install', '-r', $artifactPath)
     & $adb.Source @adbArgs
-    if ($LASTEXITCODE -ne 0) { throw "adb install failed (exit $LASTEXITCODE)." }
+    if ($LASTEXITCODE -ne 0) { throw "adb install failed with exit code $LASTEXITCODE." }
 
     if ($Launch) {
         $launchArgs = @()

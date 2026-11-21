@@ -1,17 +1,22 @@
 ; Engine configuration file.
-; Deal or Force — Thin-Shell Android Client (Variant B)
-; Shares the pure-C# simulation & platform core with deal-or-force-godot-4-8 via $(DoFCoreDir).
+; Deal or Force — Playable Android Client (Variant B, Milestone M2)
+; Boots AndroidBoot.tscn (first-boot game/ unpacker) -> MainMenu.tscn -> 2024 Campaign
+; with AndroidCampaignOverlay hosting the 4-mode Tap-Mode Pill Bar over GlobePresentation.
 
 config_version=5
 
 [application]
 
-config/name="Deal or Force Android"
+config/name="Deal or Force"
 config/version="0.8.3.5"
-run/main_scene="res://Scenes/AndroidShell.tscn"
+run/main_scene="res://Scenes/AndroidBoot.tscn"
 config/features=PackedStringArray("4.8", "C#", "Mobile")
 boot_splash/show_image=false
 config/icon="res://icon.png"
+
+[autoload]
+
+AndroidCampaignOverlay="*res://AndroidScripts/AndroidCampaignOverlay.cs"
 
 [display]
 

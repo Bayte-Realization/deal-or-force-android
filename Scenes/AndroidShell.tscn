@@ -1,6 +1,6 @@
 [gd_scene load_steps=2 format=3 uid="uid://dofand00shell"]
 
-[ext_resource type="Script" path="res://Scripts/AndroidShellEntry.cs" id="1_entry"]
+[ext_resource type="Script" path="res://AndroidScripts/AndroidShellEntry.cs" id="1_entry"]
 
 [node name="AndroidShell" type="Control"]
 layout_mode = 3
