@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using DealOrForce.Platform;
 using DealOrForce.Simulation;
@@ -7,10 +8,11 @@ using Godot;
 namespace DealOrForce.AndroidShell;
 
 /// <summary>
-/// Minimal compiling Android thin-shell entry point (Variant B).
+/// Android thin-shell entry point (Variant B).
 /// Boots <see cref="GodotPlatformBridge"/>, applies safe-area insets dynamically, verifies
-/// the shared pure-C# <see cref="Campaign"/> simulation core initializes cleanly, and exposes
-/// live multi-touch <see cref="TouchCameraAdapter"/> telemetry ready for real phone/tablet testing.
+/// the shared pure-C# <see cref="Campaign"/> simulation core initializes cleanly, hosts the
+/// top-corner 4-mode Tap-Mode Pill Bar (Select / Order / BoxSelect / Pan, >= 48dp targets)
+/// with live marquee rectangle rendering, and previews <see cref="MobileTextAdapter"/> copy.
 /// </summary>
 public partial class AndroidShellEntry : Control
 {
@@ -22,12 +24,18 @@ public partial class AndroidShellEntry : Control
     private Button _probeButton;
     private Button _resetButton;
 
+    private readonly Dictionary<TouchTapMode, Button> _modeButtons = new();
+    private StyleBoxFlat _modeNormalStyle;
+    private StyleBoxFlat _modeActiveStyle;
+
     private TouchCameraAdapter _touchAdapter;
     private Vector2 _virtualPanOffset;
     private float _virtualZoom = 1.0f;
     private float _virtualTiltPx;
     private float _virtualRotateDeg;
-    private string _lastGestureEvent = "None (touch screen to test pan / pinch / tilt / long-press)";
+    private bool _marqueeVisible;
+    private Rect2 _marqueeRect;
+    private string _lastGestureEvent = "None (touch screen to test pan / pinch / tilt / box / order)";
     private int _probeRuns;
 
     public override void _Ready()
@@ -35,9 +43,11 @@ public partial class AndroidShellEntry : Control
         var profile = GodotPlatformBridge.Refresh(GetViewportRect().Size.Y);
         GD.Print(GodotPlatformBridge.DescribeRuntimeSummary());
 
-        BuildReadinessHud(profile);
+        BuildModePillStyles();
         WireTouchAdapter(profile);
+        BuildReadinessHud(profile);
         ApplySafeAreaLayout();
+        RefreshModePillVisuals();
         RunCoreSimulationProbe();
     }
 
@@ -52,6 +62,7 @@ public partial class AndroidShellEntry : Control
         else if (what == NotificationApplicationPaused)
         {
             _touchAdapter?.Cancel();
+            ClearMarquee();
         }
     }
 
@@ -73,6 +84,52 @@ public partial class AndroidShellEntry : Control
         {
             RefreshTouchReadout();
         }
+    }
+
+    public override void _Draw()
+    {
+        if (!_marqueeVisible || _marqueeRect.Size.LengthSquared() < 4f) return;
+        DrawRect(_marqueeRect, new Color(0.92f, 0.75f, 0.32f, 0.18f), filled: true);
+        DrawRect(_marqueeRect, new Color(0.96f, 0.80f, 0.36f, 0.95f), filled: false, width: 2.5f);
+    }
+
+    private void BuildModePillStyles()
+    {
+        _modeNormalStyle = new StyleBoxFlat
+        {
+            BgColor = new Color(0.14f, 0.17f, 0.22f, 0.96f),
+            BorderColor = new Color(0.36f, 0.41f, 0.48f, 0.90f),
+            BorderWidthLeft = 1,
+            BorderWidthTop = 1,
+            BorderWidthRight = 1,
+            BorderWidthBottom = 1,
+            CornerRadiusTopLeft = 8,
+            CornerRadiusTopRight = 8,
+            CornerRadiusBottomLeft = 8,
+            CornerRadiusBottomRight = 8,
+            ContentMarginLeft = 14,
+            ContentMarginRight = 14,
+            ContentMarginTop = 8,
+            ContentMarginBottom = 8
+        };
+
+        _modeActiveStyle = new StyleBoxFlat
+        {
+            BgColor = new Color(0.76f, 0.56f, 0.20f, 0.98f),
+            BorderColor = new Color(0.98f, 0.88f, 0.56f, 1.0f),
+            BorderWidthLeft = 2,
+            BorderWidthTop = 2,
+            BorderWidthRight = 2,
+            BorderWidthBottom = 2,
+            CornerRadiusTopLeft = 8,
+            CornerRadiusTopRight = 8,
+            CornerRadiusBottomLeft = 8,
+            CornerRadiusBottomRight = 8,
+            ContentMarginLeft = 14,
+            ContentMarginRight = 14,
+            ContentMarginTop = 8,
+            ContentMarginBottom = 8
+        };
     }
 
     private void WireTouchAdapter(PlatformProfile profile)
@@ -102,16 +159,50 @@ public partial class AndroidShellEntry : Control
         };
         _touchAdapter.TapRequested += pos =>
         {
+            ClearMarquee();
             _lastGestureEvent = string.Create(CultureInfo.InvariantCulture,
                 $"Tap (LMB select) @ ({pos.X:0},{pos.Y:0})");
             RefreshTouchReadout();
         };
         _touchAdapter.LongPressContextRequested += pos =>
         {
+            ClearMarquee();
             _lastGestureEvent = string.Create(CultureInfo.InvariantCulture,
-                $"Long-Press (RMB order/context) @ ({pos.X:0},{pos.Y:0})");
+                $"Order/Context (RMB) @ ({pos.X:0},{pos.Y:0})");
             RefreshTouchReadout();
         };
+        _touchAdapter.BoxSelectUpdated += rect =>
+        {
+            _marqueeVisible = true;
+            _marqueeRect = rect;
+            _lastGestureEvent = string.Create(CultureInfo.InvariantCulture,
+                $"Box Drag ({rect.Position.X:0},{rect.Position.Y:0}) {rect.Size.X:0}x{rect.Size.Y:0}");
+            QueueRedraw();
+            RefreshTouchReadout();
+        };
+        _touchAdapter.BoxSelectCompleted += rect =>
+        {
+            _marqueeVisible = false;
+            _marqueeRect = rect;
+            _lastGestureEvent = string.Create(CultureInfo.InvariantCulture,
+                $"Box Select Done ({rect.Position.X:0},{rect.Position.Y:0}) {rect.Size.X:0}x{rect.Size.Y:0}");
+            QueueRedraw();
+            RefreshTouchReadout();
+        };
+        _touchAdapter.ModeChanged += _ =>
+        {
+            if (_touchAdapter.ActiveMode != TouchTapMode.BoxSelect) ClearMarquee();
+            RefreshModePillVisuals();
+            RefreshTouchReadout();
+        };
+    }
+
+    private void ClearMarquee()
+    {
+        if (!_marqueeVisible) return;
+        _marqueeVisible = false;
+        _marqueeRect = new Rect2();
+        QueueRedraw();
     }
 
     private void BuildReadinessHud(PlatformProfile profile)
@@ -142,26 +233,50 @@ public partial class AndroidShellEntry : Control
         _safeMargin.AddChild(rootBox);
 
         var fontScale = Math.Clamp(profile.UiScaleFactor, 1.0f, 1.45f);
-        var minBtnHeight = PlatformProfile.ClampTouchTarget(44f, profile);
+        var minTouchPx = MathF.Max(48f, PlatformProfile.ClampTouchTarget(48f, profile));
+
+        // Top bar: title on left, AoH-style 4-button Tap-Mode Pill Bar anchored top-right inside SafeArea
+        var topRow = new HBoxContainer
+        {
+            Name = "TopHeaderRow",
+            MouseFilter = MouseFilterEnum.Pass
+        };
+        topRow.AddThemeConstantOverride("separation", 12);
+        rootBox.AddChild(topRow);
 
         _headerLabel = new Label
         {
             Name = "HeaderLabel",
             Text = "DEAL OR FORCE  —  ANDROID THIN-SHELL (VARIANT B)",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            VerticalAlignment = VerticalAlignment.Center,
             AutowrapMode = TextServer.AutowrapMode.WordSmart
         };
-        _headerLabel.AddThemeFontSizeOverride("font_size", (int)MathF.Round(22f * fontScale));
+        _headerLabel.AddThemeFontSizeOverride("font_size", (int)MathF.Round(20f * fontScale));
         _headerLabel.AddThemeColorOverride("font_color", new Color(0.93f, 0.87f, 0.72f));
-        rootBox.AddChild(_headerLabel);
+        topRow.AddChild(_headerLabel);
+
+        var pillBar = new HBoxContainer
+        {
+            Name = "TapModePillBar",
+            MouseFilter = MouseFilterEnum.Pass
+        };
+        pillBar.AddThemeConstantOverride("separation", 8);
+        topRow.AddChild(pillBar);
+
+        AddModePill(pillBar, TouchTapMode.Select, "ЛКМ / Выбор", fontScale, minTouchPx, () => _touchAdapter.SetTapMode(TouchTapMode.Select));
+        AddModePill(pillBar, TouchTapMode.Order, "ПКМ / Приказ", fontScale, minTouchPx, () => _touchAdapter.PressOrderModeButton());
+        AddModePill(pillBar, TouchTapMode.BoxSelect, "Рамка", fontScale, minTouchPx, () => _touchAdapter.SetTapMode(TouchTapMode.BoxSelect));
+        AddModePill(pillBar, TouchTapMode.Pan, "Карта", fontScale, minTouchPx, () => _touchAdapter.SetTapMode(TouchTapMode.Pan));
 
         var cardRow = new HBoxContainer { Name = "CardRow", MouseFilter = MouseFilterEnum.Pass };
         cardRow.AddThemeConstantOverride("separation", 12);
         cardRow.SizeFlagsVertical = SizeFlags.ExpandFill;
         rootBox.AddChild(cardRow);
 
-        _profileLabel = AddReadoutCard(cardRow, "PlatformProfileCard", "Platform & Safe-Area Profile", fontScale);
+        _profileLabel = AddReadoutCard(cardRow, "PlatformProfileCard", "Platform, Safe-Area & Mobile Copy", fontScale);
         _simProbeLabel = AddReadoutCard(cardRow, "SimProbeCard", "Shared Pure-C# Simulation Core", fontScale);
-        _touchTelemetryLabel = AddReadoutCard(cardRow, "TouchCard", "TouchCameraAdapter Live Telemetry", fontScale);
+        _touchTelemetryLabel = AddReadoutCard(cardRow, "TouchCard", "TouchCameraAdapter & Tap-Mode Telemetry", fontScale);
 
         var actions = new HBoxContainer { Name = "ActionBar", MouseFilter = MouseFilterEnum.Pass };
         actions.AddThemeConstantOverride("separation", 12);
@@ -171,7 +286,7 @@ public partial class AndroidShellEntry : Control
         {
             Name = "RunSimProbeButton",
             Text = "Re-run Core Sim Probe",
-            CustomMinimumSize = new Vector2(220f * fontScale, minBtnHeight)
+            CustomMinimumSize = new Vector2(220f * fontScale, minTouchPx)
         };
         _probeButton.AddThemeFontSizeOverride("font_size", (int)MathF.Round(15f * fontScale));
         _probeButton.Pressed += RunCoreSimulationProbe;
@@ -181,12 +296,13 @@ public partial class AndroidShellEntry : Control
         {
             Name = "ResetTouchButton",
             Text = "Reset Touch View",
-            CustomMinimumSize = new Vector2(180f * fontScale, minBtnHeight)
+            CustomMinimumSize = new Vector2(180f * fontScale, minTouchPx)
         };
         _resetButton.AddThemeFontSizeOverride("font_size", (int)MathF.Round(15f * fontScale));
         _resetButton.Pressed += () =>
         {
             _touchAdapter?.Cancel();
+            ClearMarquee();
             _virtualPanOffset = Vector2.Zero;
             _virtualZoom = 1.0f;
             _virtualTiltPx = 0f;
@@ -198,6 +314,49 @@ public partial class AndroidShellEntry : Control
 
         RefreshProfileReadout(profile);
         RefreshTouchReadout();
+    }
+
+    private void AddModePill(
+        HBoxContainer parent,
+        TouchTapMode mode,
+        string label,
+        float fontScale,
+        float minTouchPx,
+        Action onPressed)
+    {
+        var btn = new Button
+        {
+            Name = "TapMode_" + mode,
+            Text = label,
+            CustomMinimumSize = new Vector2(MathF.Max(92f * fontScale, minTouchPx), minTouchPx),
+            FocusMode = FocusModeEnum.None
+        };
+        btn.AddThemeFontSizeOverride("font_size", (int)MathF.Round(14f * fontScale));
+        btn.Pressed += () => onPressed?.Invoke();
+        parent.AddChild(btn);
+        _modeButtons[mode] = btn;
+    }
+
+    private void RefreshModePillVisuals()
+    {
+        if (_touchAdapter is null) return;
+        foreach (var pair in _modeButtons)
+        {
+            var active = pair.Key == _touchAdapter.ActiveMode;
+            var btn = pair.Value;
+            var style = active ? _modeActiveStyle : _modeNormalStyle;
+            btn.AddThemeStyleboxOverride("normal", style);
+            btn.AddThemeStyleboxOverride("hover", style);
+            btn.AddThemeStyleboxOverride("pressed", style);
+            btn.AddThemeColorOverride("font_color", active ? new Color(0.08f, 0.08f, 0.09f) : new Color(0.90f, 0.92f, 0.95f));
+
+            if (pair.Key == TouchTapMode.Order)
+            {
+                btn.Text = active
+                    ? (_touchAdapter.IsStickyOrder ? "ПКМ · Фикс." : "ПКМ · 1×")
+                    : "ПКМ / Приказ";
+            }
+        }
     }
 
     private static Label AddReadoutCard(HBoxContainer parent, string name, string title, float fontScale)
@@ -270,14 +429,16 @@ public partial class AndroidShellEntry : Control
     {
         if (_profileLabel is null) return;
         var writableRoot = GodotPlatformBridge.ResolveWritableDataRoot();
+        var mobileExit = MobileTextAdapter.Adapt("Выход на рабочий стол", isTouchPrimary: true);
+        var mobileObs = MobileTextAdapter.Adapt("Observer mode  [F7]", isTouchPrimary: true);
         _profileLabel.Text = string.Create(CultureInfo.InvariantCulture,
             $"OS: {OS.GetName()} ({RenderingServer.GetCurrentRenderingMethod()})\n" +
-            $"Form Factor: {p.FormFactor} ({p.ScreenDiagonalInches:0.0} in)\n" +
-            $"Touch Primary: {p.IsTouchPrimary}\n" +
+            $"Form Factor: {p.FormFactor} ({p.ScreenDiagonalInches:0.0} in) | Touch: {p.IsTouchPrimary}\n" +
             $"UI Scale: {p.UiScaleFactor:0.00}x  |  Min Target: {p.MinimumTouchTargetDp:0}dp ({p.MinimumTouchTargetPx:0}px)\n" +
             $"Graphics Tier: {p.GraphicsQualityTier} (CompactTex={p.ShouldUseCompactTextureBudget})\n" +
             $"SafeArea: L={p.SafeArea.Left:0} T={p.SafeArea.Top:0} R={p.SafeArea.Right:0} B={p.SafeArea.Bottom:0}\n" +
             $"Guards: Steam={p.IsSteamSupported}, FileDialog={p.IsDesktopFileDialogSupported}, WorkerMods={p.IsExternalWorkerModSupported}\n" +
+            $"Mobile Copy: \"{mobileExit}\" | \"{mobileObs}\"\n" +
             $"Data Root: {writableRoot}");
     }
 
@@ -312,7 +473,9 @@ public partial class AndroidShellEntry : Control
     private void RefreshTouchReadout()
     {
         if (_touchTelemetryLabel is null || _touchAdapter is null) return;
+        var orderKind = _touchAdapter.IsStickyOrder ? "Sticky" : "OneShot";
         _touchTelemetryLabel.Text = string.Create(CultureInfo.InvariantCulture,
+            $"Tap Mode: {_touchAdapter.ActiveMode} (Order={orderKind})\n" +
             $"State: {_touchAdapter.CurrentState} (Fingers: {_touchAdapter.ActiveFingerCount})\n" +
             $"Virtual Pan: ({_virtualPanOffset.X:0.0}, {_virtualPanOffset.Y:0.0}) px\n" +
             $"Virtual Zoom: {_virtualZoom:0.00}x\n" +

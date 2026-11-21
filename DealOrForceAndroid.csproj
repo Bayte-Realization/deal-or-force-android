@@ -43,9 +43,11 @@
     <Compile Include="$(DoFCoreDir)\Scripts\Modding\ModContracts.cs" Link="Core\Modding\ModContracts.cs" />
     <Compile Include="$(DoFCoreDir)\Scripts\Modding\ModOperations.cs" Link="Core\Modding\ModOperations.cs" />
 
-    <!-- Shared mobile platform profile, deterministic touch gesture math, and Godot adapters. -->
+    <!-- Shared mobile platform profile, deterministic touch gesture math, tap modes, mobile copy, and Godot adapters. -->
     <Compile Include="$(DoFCoreDir)\Scripts\Platform\PlatformProfile.cs" Link="Core\Platform\PlatformProfile.cs" />
+    <Compile Include="$(DoFCoreDir)\Scripts\Platform\TouchTapMode.cs" Link="Core\Platform\TouchTapMode.cs" />
     <Compile Include="$(DoFCoreDir)\Scripts\Platform\TouchGestureMath.cs" Link="Core\Platform\TouchGestureMath.cs" />
+    <Compile Include="$(DoFCoreDir)\Scripts\Platform\MobileTextAdapter.cs" Link="Core\Platform\MobileTextAdapter.cs" />
     <Compile Include="$(DoFCoreDir)\Scripts\Platform\GodotPlatformBridge.cs" Link="Core\Platform\GodotPlatformBridge.cs" />
     <Compile Include="$(DoFCoreDir)\Scripts\Input\TouchCameraAdapter.cs" Link="Core\Input\TouchCameraAdapter.cs" />
     <Compile Include="$(DoFCoreDir)\Scripts\GamePaths.cs" Link="Core\GamePaths.cs" />

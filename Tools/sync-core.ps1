@@ -60,7 +60,9 @@ $required = @(
     'Scripts\Modding\ModOperations.cs',
     'Scripts\Rules\DealOrForce.Rules.fsproj',
     'Scripts\Platform\PlatformProfile.cs',
+    'Scripts\Platform\TouchTapMode.cs',
     'Scripts\Platform\TouchGestureMath.cs',
+    'Scripts\Platform\MobileTextAdapter.cs',
     'Scripts\Platform\GodotPlatformBridge.cs',
     'Scripts\Input\TouchCameraAdapter.cs'
 )
