@@ -12,7 +12,7 @@ param(
     [string]$InitSubmoduleUrl,
     [switch]$UpdateSubmodule,
     [switch]$VerifyOnly,
-    [switch]$IncludeMusic,
+    [switch]$ExcludeMusic,
     [switch]$ForceRepackZip
 )
 
@@ -138,10 +138,10 @@ foreach ($scene in @('MainMenu.tscn', 'Main.tscn', 'ScenarioMapEditor.tscn')) {
     }
 }
 
-# 3. Sync Godot res:// asset folders under game/ (gfx, fonts, shaders, sound; optional music)
-Write-Host '== 3/4 syncing res:// game assets (gfx, fonts, shaders, sound) ==' -ForegroundColor Cyan
+# 3. Sync Godot res:// asset folders under game/ (gfx, fonts, shaders, sound, and music by default!)
+Write-Host '== 3/4 syncing res:// game assets (gfx, fonts, shaders, sound, music) ==' -ForegroundColor Cyan
 $resSubfolders = @('gfx', 'fonts', 'shaders', 'sound')
-if ($IncludeMusic) { $resSubfolders += 'music' }
+if (-not $ExcludeMusic) { $resSubfolders += 'music' }
 foreach ($sub in $resSubfolders) {
     $srcSub = Join-Path (Join-Path $resolvedCore 'game') $sub
     if (Test-Path -LiteralPath $srcSub) {
@@ -156,14 +156,18 @@ $verPath = Join-Path $shellRoot 'android_game_fs.version'
 $coreGameDir = Join-Path $resolvedCore 'game'
 
 $excludedTopDirs = @('extensions')
-if (-not $IncludeMusic) { $excludedTopDirs += 'music' }
+if ($ExcludeMusic) { $excludedTopDirs += 'music' }
 
-# Gather files deterministically
+# Gather files deterministically (audio recordings .ogg/.mp3/.wav ship natively imported in Godot .pck
+# so AudioAssets.Load loads them via GD.Load without duplicating 100 MB in android_game_fs.zip,
+# while all sound/*.json and music/*.json declarations ARE unpacked for SoundCatalog & MusicCatalog!).
 $packFiles = New-Object System.Collections.Generic.List[IO.FileInfo]
 foreach ($dir in Get-ChildItem -LiteralPath $coreGameDir -Directory) {
     if ($excludedTopDirs -contains $dir.Name) { continue }
+    $isAudioDir = $dir.Name -in @('sound', 'music')
     foreach ($f in Get-ChildItem -LiteralPath $dir.FullName -Recurse -File) {
         if ($f.Extension -in @('.import', '.bak', '.tmp', '.dll', '.exe', '.pdb')) { continue }
+        if ($isAudioDir -and ($f.Extension.ToLowerInvariant() -in @('.ogg', '.mp3', '.wav'))) { continue }
         $packFiles.Add($f)
     }
 }
@@ -173,7 +177,7 @@ foreach ($f in Get-ChildItem -LiteralPath $coreGameDir -File) {
 }
 
 $totalBytes = ($packFiles | Measure-Object -Property Length -Sum).Sum
-$stamp = "$gameVersion-$coreCommit-$($packFiles.Count)-$totalBytes-music$([int][bool]$IncludeMusic)"
+$stamp = "$gameVersion-$coreCommit-$($packFiles.Count)-$totalBytes-audio1-music$([int](-not $ExcludeMusic))"
 $existingStamp = if (Test-Path -LiteralPath $verPath) { (Get-Content -LiteralPath $verPath -Raw).Trim() } else { '' }
 
 if (-not $ForceRepackZip -and (Test-Path -LiteralPath $zipPath) -and ($existingStamp -eq $stamp)) {

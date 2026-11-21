@@ -112,6 +112,30 @@ public partial class AndroidBootEntry : Control
             if (_retryButton is not null) _retryButton.Visible = true;
             return;
         }
+        try
+        {
+            // Prime audio buses & catalogs after user://game/ is ready so MainMenu & Campaign
+            // immediately play music and SFX at configured non-zero volumes on Android.
+            if (AudioServer.BusCount > 0)
+            {
+                AudioServer.SetBusMute(0, false);
+                AudioServer.SetBusVolumeDb(0, 0f);
+            }
+            DealOrForce.Simulation.SettingsCatalog.ResetCatalog();
+            var masterVol = DealOrForce.Simulation.SettingsCatalog.Number("volume_master");
+            var musicVol = DealOrForce.Simulation.SettingsCatalog.Number("volume_music");
+            var sfxVol = DealOrForce.Simulation.SettingsCatalog.Number("volume_effects");
+            DealOrForce.Simulation.SoundCatalog.Load();
+            DealOrForce.Simulation.MusicCatalog.Load();
+            GD.Print($"[android-audio] music_tracks={DealOrForce.Simulation.MusicCatalog.Count} " +
+                     $"sound_cues={DealOrForce.Simulation.SoundCatalog.Count} " +
+                     $"vol=({masterVol:0.00},{musicVol:0.00},{sfxVol:0.00}) " +
+                     $"bus_count={AudioServer.BusCount} master_mute={(AudioServer.BusCount > 0 && AudioServer.IsBusMute(0))}");
+        }
+        catch (Exception ex)
+        {
+            GD.PushWarning($"[android-audio] Audio catalog prime warning: {ex.Message}");
+        }
         var err = GetTree().ChangeSceneToFile(MainMenuScenePath);
         if (err != Error.Ok)
         {

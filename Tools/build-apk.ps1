@@ -15,7 +15,7 @@ param(
     [switch]$Launch,
     [string]$DeviceSerial,
     [switch]$SkipSync,
-    [switch]$IncludeMusic,
+    [switch]$ExcludeMusic,
     [switch]$DryRun
 )
 
@@ -77,7 +77,7 @@ if ($androidSdk) {
 $syncArgs = @{}
 if ($CoreDir) { $syncArgs['CoreDir'] = $CoreDir }
 if ($DryRun) { $syncArgs['VerifyOnly'] = $true }
-if ($IncludeMusic) { $syncArgs['IncludeMusic'] = $true }
+if ($ExcludeMusic) { $syncArgs['ExcludeMusic'] = $true }
 if (-not $SkipSync) {
     & (Join-Path $PSScriptRoot 'sync-core.ps1') @syncArgs
     if ($LASTEXITCODE -ne 0) { throw 'Core sync failed.' }
