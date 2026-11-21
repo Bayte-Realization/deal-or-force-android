@@ -18,6 +18,7 @@ Scenes/ScenarioMapEditor.tscn
 game/
 android_game_fs.zip
 android_game_fs.version
+cache/
 
 # Build & scratch outputs
 build/

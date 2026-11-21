@@ -177,12 +177,15 @@ foreach ($f in Get-ChildItem -LiteralPath $coreGameDir -File) {
 }
 
 $totalBytes = ($packFiles | Measure-Object -Property Length -Sum).Sum
-$stamp = "$gameVersion-$coreCommit-$($packFiles.Count)-$totalBytes-m2_1-store-music$([int](-not $ExcludeMusic))"
+$prebakedCache = Join-Path $shellRoot 'cache\map_boot_v1.bin'
+$hasPrebaked = Test-Path -LiteralPath $prebakedCache
+$cacheBytes = if ($hasPrebaked) { (Get-Item -LiteralPath $prebakedCache).Length } else { 0 }
+$stamp = "$gameVersion-$coreCommit-$($packFiles.Count)-$totalBytes-v5-cache$cacheBytes-music$([int](-not $ExcludeMusic))"
 $existingStamp = if (Test-Path -LiteralPath $verPath) { (Get-Content -LiteralPath $verPath -Raw).Trim() } else { '' }
 
 if (-not $ForceRepackZip -and (Test-Path -LiteralPath $zipPath) -and ($existingStamp -eq $stamp)) {
     $zipMb = [math]::Round((Get-Item -LiteralPath $zipPath).Length / 1MB, 1)
-    Write-Host "  android_game_fs.zip up-to-date ($zipMb MB, $($packFiles.Count) files, stamp=$stamp)" -ForegroundColor Green
+    Write-Host "  android_game_fs.zip up-to-date ($zipMb MB, $($packFiles.Count) files, prebakedCache=$cacheBytes B, stamp=$stamp)" -ForegroundColor Green
 } else {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -201,6 +204,10 @@ if (-not $ForceRepackZip -and (Test-Path -LiteralPath $zipPath) -and ($existingS
                 [System.IO.Compression.CompressionLevel]::Fastest
             }
             $null = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $f.FullName, $entryName, $level)
+        }
+        if ($hasPrebaked) {
+            $null = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $archive, $prebakedCache, 'cache/map_boot_v1.bin', [System.IO.Compression.CompressionLevel]::Fastest)
         }
     } finally {
         $archive.Dispose()
