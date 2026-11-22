@@ -481,7 +481,7 @@ $hydroCacheBytes = if ($hasHydroCache) { (Get-Item -LiteralPath $prebakedHydroCa
 $polCacheBytes = if ($hasPolCache) { (Get-Item -LiteralPath $prebakedPolCache).Length } else { 0 }
 $lakeCacheBytes = if ($hasLakeCache) { (Get-Item -LiteralPath $prebakedLakeCache).Length } else { 0 }
 $spriteCacheBytes = if ($hasSpriteIndex) { (Get-Item -LiteralPath $prebakedSpriteIndex).Length } else { 0 }
-$stamp = "$gameVersion-$coreCommit-$($packFiles.Count)-$totalBytes-v8-mb$mapCacheBytes-hy$hydroCacheBytes-pr$polCacheBytes-lk$lakeCacheBytes-sp$spriteCacheBytes-music$([int](-not $ExcludeMusic))"
+$stamp = "$gameVersion-$coreCommit-$($packFiles.Count)-$totalBytes-v9-mb$mapCacheBytes-hy$hydroCacheBytes-pr$polCacheBytes-lk$lakeCacheBytes-sp$spriteCacheBytes-music$([int](-not $ExcludeMusic))"
 $existingStamp = if (Test-Path -LiteralPath $verPath) { (Get-Content -LiteralPath $verPath -Raw).Trim() } else { '' }
 
 if (-not $ForceRepackZip -and (Test-Path -LiteralPath $zipPath) -and ($existingStamp -eq $stamp)) {
