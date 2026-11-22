@@ -150,14 +150,15 @@ foreach ($sub in $resSubfolders) {
     }
 }
 
-# 4. Optional pre-bake of map_boot_v2.bin + hydrology_v2.bin + political_rasters_v1.bin from compiled core assembly
+# 4. Optional pre-bake of map_boot_v2.bin + hydrology_v2.bin + political_rasters_v1.bin + lakes_boot_v1.bin from compiled core assembly
 $cacheDir = Join-Path $shellRoot 'cache'
 $prebakedMapCache = Join-Path $cacheDir 'map_boot_v2.bin'
 $prebakedHydroCache = Join-Path $cacheDir 'hydrology_v2.bin'
 $prebakedPolCache = Join-Path $cacheDir 'political_rasters_v1.bin'
+$prebakedLakeCache = Join-Path $cacheDir 'lakes_boot_v1.bin'
 
 if ($PrebakeMapCache) {
-    Write-Host '== 3b/4 pre-baking cache/map_boot_v2.bin + hydrology_v2.bin + political_rasters_v1.bin ==' -ForegroundColor Cyan
+    Write-Host '== 3b/4 pre-baking cache/map_boot_v2.bin + hydrology_v2.bin + political_rasters_v1.bin + lakes_boot_v1.bin ==' -ForegroundColor Cyan
     $coreBin = Join-Path $resolvedCore '.godot\mono\temp\bin\Debug'
     if (-not (Test-Path -LiteralPath (Join-Path $coreBin 'DealOrForce.dll'))) {
         throw "Cannot pre-bake v2/v1 caches: missing '$coreBin\DealOrForce.dll'. Build DealOrForce.csproj in core first."
@@ -349,14 +350,31 @@ if (!MapBootCache.TryWritePoliticalRasters(cacheDir, fp, w, h, politicalScale, p
 if (!MapBootCache.TryReadPoliticalRasters(cacheDir, fp, w, h, politicalScale, out var restoredPol, out var polReadErr))
     throw new InvalidOperationException("MapBootCache.TryReadPoliticalRasters verification failed: " + polReadErr);
 
+// 4. Pre-bake lakes_boot_v1.bin (eliminates cold vector hydrology lake flood-fill on Android/BlueStacks!)
+if (!LakeRegions.TryWriteBootCache(cacheDir, w, h, out var lakeErr))
+    throw new InvalidOperationException("LakeRegions.TryWriteBootCache failed: " + lakeErr);
+var lakeFile = Path.Combine(cacheDir, LakeRegions.BootCacheFileName);
+uint lakeMagic;
+int lakeVer;
+using (var br = new BinaryReader(File.OpenRead(lakeFile)))
+{
+    lakeMagic = br.ReadUInt32();
+    lakeVer = br.ReadInt32();
+}
+if (lakeMagic != LakeRegions.BootCacheMagic || lakeVer != LakeRegions.BootCacheFormatVersion)
+    throw new InvalidOperationException("lakes_boot_v1.bin header mismatch: magic=0x" + lakeMagic.ToString("X8") + " ver=" + lakeVer);
+
 var mapBytes = new FileInfo(Path.Combine(cacheDir, MapBootCache.FileName)).Length;
 var hydroBytes = new FileInfo(Path.Combine(cacheDir, MapBootCache.HydrologyFileName)).Length;
 var polBytes = new FileInfo(Path.Combine(cacheDir, MapBootCache.PoliticalRasterFileName)).Length;
+var lakeBytes = new FileInfo(lakeFile).Length;
 Console.WriteLine("PREBAKE_M3A_OK map_boot_v2=" + mapBytes + " B hydrology_v2=" + hydroBytes +
-    " B political_rasters_v1=" + polBytes + " B fp=" + fp + " scale=" + politicalScale +
+    " B political_rasters_v1=" + polBytes + " B lakes_boot_v1=" + lakeBytes +
+    " B fp=" + fp + " scale=" + politicalScale +
     " provinces=" + restoredMap.Provinces.ProvinceCount +
     " lakeR8=" + restoredHydro.LakeSdfR8.Length + " riverRgba8=" + restoredHydro.RiverCentreRgba8.Length +
-    " plateCells=" + restoredPol.PlateProvinces.Length + " ms=" + sw.ElapsedMilliseconds);
+    " plateCells=" + restoredPol.PlateProvinces.Length + " lakeMagic=0x" + lakeMagic.ToString("X8") +
+    " ms=" + sw.ElapsedMilliseconds);
 "@
         [IO.File]::WriteAllText((Join-Path $tmpBake 'Program.cs'), $progText, [Text.UTF8Encoding]::new($false))
         $dotnet64 = 'C:\Program Files\dotnet'
@@ -399,15 +417,17 @@ $totalBytes = ($packFiles | Measure-Object -Property Length -Sum).Sum
 $hasMapCache = Test-Path -LiteralPath $prebakedMapCache
 $hasHydroCache = Test-Path -LiteralPath $prebakedHydroCache
 $hasPolCache = Test-Path -LiteralPath $prebakedPolCache
+$hasLakeCache = Test-Path -LiteralPath $prebakedLakeCache
 $mapCacheBytes = if ($hasMapCache) { (Get-Item -LiteralPath $prebakedMapCache).Length } else { 0 }
 $hydroCacheBytes = if ($hasHydroCache) { (Get-Item -LiteralPath $prebakedHydroCache).Length } else { 0 }
 $polCacheBytes = if ($hasPolCache) { (Get-Item -LiteralPath $prebakedPolCache).Length } else { 0 }
-$stamp = "$gameVersion-$coreCommit-$($packFiles.Count)-$totalBytes-v7-mb$mapCacheBytes-hy$hydroCacheBytes-pr$polCacheBytes-music$([int](-not $ExcludeMusic))"
+$lakeCacheBytes = if ($hasLakeCache) { (Get-Item -LiteralPath $prebakedLakeCache).Length } else { 0 }
+$stamp = "$gameVersion-$coreCommit-$($packFiles.Count)-$totalBytes-v7-mb$mapCacheBytes-hy$hydroCacheBytes-pr$polCacheBytes-lk$lakeCacheBytes-music$([int](-not $ExcludeMusic))"
 $existingStamp = if (Test-Path -LiteralPath $verPath) { (Get-Content -LiteralPath $verPath -Raw).Trim() } else { '' }
 
 if (-not $ForceRepackZip -and (Test-Path -LiteralPath $zipPath) -and ($existingStamp -eq $stamp)) {
     $zipMb = [math]::Round((Get-Item -LiteralPath $zipPath).Length / 1MB, 1)
-    Write-Host "  android_game_fs.zip up-to-date ($zipMb MB, $($packFiles.Count) files, map_v2=$mapCacheBytes B, hydro_v2=$hydroCacheBytes B, pol_v1=$polCacheBytes B, stamp=$stamp)" -ForegroundColor Green
+    Write-Host "  android_game_fs.zip up-to-date ($zipMb MB, $($packFiles.Count) files, map_v2=$mapCacheBytes B, hydro_v2=$hydroCacheBytes B, pol_v1=$polCacheBytes B, lake_v1=$lakeCacheBytes B, stamp=$stamp)" -ForegroundColor Green
 } else {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -440,6 +460,10 @@ if (-not $ForceRepackZip -and (Test-Path -LiteralPath $zipPath) -and ($existingS
             # political_rasters_v1.bin is already internally LZ4-compressed by MapBootCache.TryWritePoliticalRasters!
             $null = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
                 $archive, $prebakedPolCache, 'cache/political_rasters_v1.bin', [System.IO.Compression.CompressionLevel]::NoCompression)
+        }
+        if ($hasLakeCache) {
+            $null = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $archive, $prebakedLakeCache, 'cache/lakes_boot_v1.bin', [System.IO.Compression.CompressionLevel]::Fastest)
         }
     } finally {
         $archive.Dispose()

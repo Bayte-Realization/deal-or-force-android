@@ -384,7 +384,7 @@ public partial class AndroidBootEntry : Control
         }
         GD.Print($"[android-boot] cache_ready fast_skip={fastSkip} ms={elapsedMs} " +
                  $"map_boot_v2={SizeOf("map_boot_v2.bin")}B hydrology_v2={SizeOf("hydrology_v2.bin")}B " +
-                 $"political_rasters_v1={SizeOf("political_rasters_v1.bin")}B");
+                 $"political_rasters_v1={SizeOf("political_rasters_v1.bin")}B lakes_boot_v1={SizeOf("lakes_boot_v1.bin")}B");
     }
 
     private static Dictionary<string, string> LoadPackManifest(string manifestPath)
