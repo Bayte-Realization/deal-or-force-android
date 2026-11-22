@@ -213,7 +213,7 @@ if (-not $Release) {
     $alignedApk = $artifactPath + '.stored.aligned.apk'
     try {
         Write-Host '== 4b/5 upgrading android_game_fs.zip + audio streams to TRUE STORED(0) ==' -ForegroundColor Cyan
-        & dotnet run --project $zipToolProj -c Release --nologo -- restore-apk $artifactPath $unalignedApk
+        & dotnet run --project $zipToolProj -c Release -- restore-apk $artifactPath $unalignedApk
         if ($LASTEXITCODE -ne 0) { throw "ApkZipTool restore-apk failed (exit $LASTEXITCODE)." }
 
         Write-Host '== 4c/5 zipalign -f -p 4 + apksigner sign & verify ==' -ForegroundColor Cyan
@@ -226,7 +226,7 @@ if (-not $Release) {
         & $apksigner verify --print-certs $artifactPath
         if ($LASTEXITCODE -ne 0) { throw "apksigner verify failed (exit $LASTEXITCODE)." }
 
-        & dotnet run --project $zipToolProj -c Release --nologo -- verify-stored $artifactPath
+        & dotnet run --project $zipToolProj -c Release -- verify-stored $artifactPath
         if ($LASTEXITCODE -ne 0) { throw "ApkZipTool verify-stored failed (exit $LASTEXITCODE)." }
     } finally {
         if (Test-Path -LiteralPath $unalignedApk) { Remove-Item -LiteralPath $unalignedApk -Force -ErrorAction SilentlyContinue }

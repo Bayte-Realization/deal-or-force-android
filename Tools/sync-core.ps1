@@ -508,7 +508,7 @@ if (-not $ForceRepackZip -and (Test-Path -LiteralPath $zipPath) -and ($existingS
         $dotnet64 = 'C:\Program Files\dotnet'
         if (Test-Path -LiteralPath (Join-Path $dotnet64 'dotnet.exe')) { $env:PATH = "$dotnet64;$env:PATH" }
         $zipToolProj = Join-Path $shellRoot 'Tools\ApkZipTool\ApkZipTool.csproj'
-        & dotnet run --project $zipToolProj -c Release --nologo -- pack-fs $tmpManifest $zipPath
+        & dotnet run --project $zipToolProj -c Release -- pack-fs $tmpManifest $zipPath
         if ($LASTEXITCODE -ne 0) { throw "ApkZipTool pack-fs failed (exit $LASTEXITCODE)." }
     } finally {
         if (Test-Path -LiteralPath $tmpManifest) { Remove-Item -LiteralPath $tmpManifest -Force -ErrorAction SilentlyContinue }
