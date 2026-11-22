@@ -23,7 +23,9 @@ public partial class AndroidCampaignOverlay : Node
     {
         ProcessMode = ProcessModeEnum.Always;
         AndroidBootEntry.AnchorAndroidFileSystem();
-        GodotPlatformBridge.EnsureInitialized(GetViewport()?.GetVisibleRect().Size.Y ?? 720f);
+        var vp = GetViewport();
+        if (vp is not null) vp.PhysicsObjectPicking = false;
+        GodotPlatformBridge.EnsureInitialized(vp?.GetVisibleRect().Size.Y ?? 720f);
     }
 
     public override void _Process(double delta)

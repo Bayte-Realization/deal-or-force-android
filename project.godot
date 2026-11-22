@@ -1,5 +1,5 @@
 ; Engine configuration file.
-; Deal or Force — Playable Android & BlueStacks Native x86_64 Client (Variant B, Milestone M3A)
+; Deal or Force — Playable Android & BlueStacks Native x86_64 Client (Variant B, Wave M4)
 ; Boots AndroidBoot.tscn (4-thread parallel incremental game/ unpacker) -> MainMenu.tscn -> 2024 Campaign
 ; with AndroidCampaignOverlay as a zero-UI lifecycle bridge (touch mode bar lives inside ShellTouchModeBarView).
 
@@ -8,7 +8,7 @@ config_version=5
 [application]
 
 config/name="Deal or Force"
-config/version="0.8.3.7"
+config/version="0.8.3.8"
 run/main_scene="res://Scenes/AndroidBoot.tscn"
 config/features=PackedStringArray("4.8", "C#", "Mobile")
 boot_splash/show_image=true
@@ -39,6 +39,7 @@ project/assembly_name="DealOrForceAndroid"
 [gui]
 
 fonts/dynamic_fonts/use_oversampling=true
+timers/tooltip_delay_sec=3600
 
 [input_devices]
 
@@ -46,10 +47,15 @@ pointing/emulate_mouse_from_touch=true
 
 [physics]
 
+common/physics_ticks_per_second=10
+common/max_physics_steps_per_frame=1
 3d/physics_engine="Jolt Physics"
 
 [rendering]
 
+anti_aliasing/quality/msaa_3d.mobile=0
+lights_and_shadows/directional_shadow/size.mobile=256
+lights_and_shadows/positional_shadow/atlas_size.mobile=256
 renderer/rendering_method="mobile"
 renderer/rendering_method.mobile="mobile"
 rendering_device/fallback_to_opengl3=true

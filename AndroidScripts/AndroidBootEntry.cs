@@ -47,6 +47,8 @@ public partial class AndroidBootEntry : Control
 
     public override void _Ready()
     {
+        WarmThreadPool();
+        ApplyMobileViewportAndFpsGuards();
         var profile = GodotPlatformBridge.Refresh(GetViewportRect().Size.Y);
         AnchorAndroidFileSystem();
         GD.Print(GodotPlatformBridge.DescribeRuntimeSummary());
@@ -54,6 +56,41 @@ public partial class AndroidBootEntry : Control
         BuildBootUi(profile);
         ApplySafeArea();
         StartBootstrap();
+    }
+
+    private void ApplyMobileViewportAndFpsGuards()
+    {
+        try
+        {
+            var vp = GetViewport();
+            if (vp is not null) vp.PhysicsObjectPicking = false;
+            // Prevent 120 Hz phones from thermal-throttling while keeping 60 FPS smooth on Android/BlueStacks.
+            if ((OS.HasFeature("mobile") || OS.GetName() is "Android" or "iOS") &&
+                (Engine.MaxFps == 0 || Engine.MaxFps > 60))
+            {
+                Engine.MaxFps = 60;
+            }
+        }
+        catch (Exception ex)
+        {
+            GD.PushWarning($"[android-boot] Viewport/FPS guard warning: {ex.Message}");
+        }
+    }
+
+    private static void WarmThreadPool()
+    {
+        try
+        {
+            // Avoid 500 ms CLR ThreadPool hill-climbing ramp-up stalls during Parallel.For on Android/BlueStacks.
+            var target = Math.Clamp(System.Environment.ProcessorCount, 2, 8);
+            ThreadPool.GetMinThreads(out var curWorker, out var curIo);
+            if (curWorker < target || curIo < target)
+                ThreadPool.SetMinThreads(Math.Max(curWorker, target), Math.Max(curIo, target));
+        }
+        catch (Exception ex)
+        {
+            GD.PushWarning($"[android-boot] ThreadPool warm warning: {ex.Message}");
+        }
     }
 
     public override void _Notification(int what)

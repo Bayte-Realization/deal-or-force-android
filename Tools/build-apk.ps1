@@ -11,6 +11,7 @@ param(
     [string]$Godot = $env:GODOT_EXECUTABLE,
     [string]$CoreDir = $env:DOF_CORE_DIR,
     [switch]$Release,
+    [switch]$UseDebugTemplate,
     [switch]$Install,
     [switch]$Launch,
     [string]$DeviceSerial,
@@ -86,17 +87,39 @@ if (-not $SkipSync) {
 }
 
 $preset = if ($Release) { 'Android (Release AAB)' } else { 'Android (Debug APK)' }
-$outRel = if ($Release) { 'build\android\DealOrForce-release.aab' } else { 'build\android\DealOrForce-debug.apk' }
+$outRel = if ($Release) { 'build\android\DealOrForce-release.aab' } elseif ($UseDebugTemplate) { 'build\android\DealOrForce-debug.apk' } else { 'build\android\DealOrForce-release.apk' }
 $artifactPath = Join-Path $shellRoot $outRel
 $templateDir = Join-Path $env:APPDATA 'Godot\export_templates\4.8.beta3.mono'
+$useReleaseExport = $Release -or (-not $UseDebugTemplate)
+$buildConfig = if ($useReleaseExport) { 'Release' } else { 'Debug' }
+
+# For fast release-template sideload APK (strips Godot C++ DEBUG_ENABLED assertions while keeping
+# identical signing cert to existing debug-signed device installs), wire local debug keystore via env vars
+# if caller did not supply custom release keystore env vars. Never hardcode credentials in export_presets.cfg!
+if ($useReleaseExport -and (-not $Release) -and (-not $env:GODOT_ANDROID_KEYSTORE_RELEASE_PATH)) {
+    foreach ($ksCand in @(
+        (Join-Path $env:APPDATA 'Godot\keystores\debug.keystore'),
+        (Join-Path $env:USERPROFILE '.android\debug.keystore')
+    )) {
+        if (Test-Path -LiteralPath $ksCand -PathType Leaf) {
+            $env:GODOT_ANDROID_KEYSTORE_RELEASE_PATH = $ksCand
+            if (-not $env:GODOT_ANDROID_KEYSTORE_RELEASE_USER) { $env:GODOT_ANDROID_KEYSTORE_RELEASE_USER = 'androiddebugkey' }
+            if (-not $env:GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD) { $env:GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD = 'android' }
+            break
+        }
+    }
+}
 
 Write-Host ''
 Write-Host '=== Deal or Force Android Playable Build ===' -ForegroundColor Cyan
-Write-Host "  Preset   : $preset" -ForegroundColor DarkGray
+Write-Host "  Preset   : $preset (mode=$(if ($useReleaseExport) { '--export-release' } else { '--export-debug' }), config=$buildConfig)" -ForegroundColor DarkGray
 Write-Host "  Output   : $artifactPath" -ForegroundColor DarkGray
 Write-Host "  JDK 17   : $(if ($jdk17Home) { $jdk17Home } else { 'MISSING' })" -ForegroundColor DarkGray
 Write-Host "  SDK      : $(if ($androidSdk) { $androidSdk } else { 'MISSING' })" -ForegroundColor DarkGray
-Write-Host "  Templates: $(if (Test-Path -LiteralPath (Join-Path $templateDir 'android_debug.apk')) { $templateDir } else { 'MISSING' })" -ForegroundColor DarkGray
+Write-Host "  Templates: $(if (Test-Path -LiteralPath (Join-Path $templateDir 'android_release.apk')) { $templateDir } else { 'MISSING' })" -ForegroundColor DarkGray
+if ($env:GODOT_ANDROID_KEYSTORE_RELEASE_PATH) {
+    Write-Host "  Keystore : $($env:GODOT_ANDROID_KEYSTORE_RELEASE_PATH) (alias=$($env:GODOT_ANDROID_KEYSTORE_RELEASE_USER))" -ForegroundColor DarkGray
+}
 
 if ($DryRun) {
     Write-Host '[DryRun] Environment and core verified; skipping dotnet/Godot export.' -ForegroundColor Green
@@ -105,8 +128,9 @@ if ($DryRun) {
 
 if (-not $jdk17Home) { throw 'JDK 17 is required for Android exports (winget install Microsoft.OpenJDK.17).' }
 if (-not $androidSdk) { throw 'Android SDK not found (install SDK Platform 36 + Build-Tools 36.1.0 + platform-tools and set ANDROID_HOME).' }
-if (-not (Test-Path -LiteralPath (Join-Path $templateDir 'android_debug.apk'))) {
-    throw "Godot 4.8.beta3.mono Android export templates missing in $templateDir."
+$reqTemplate = if ($useReleaseExport) { 'android_release.apk' } else { 'android_debug.apk' }
+if (-not (Test-Path -LiteralPath (Join-Path $templateDir $reqTemplate))) {
+    throw "Godot 4.8.beta3.mono Android export template '$reqTemplate' missing in $templateDir."
 }
 
 if (-not $Godot -or -not (Test-Path -LiteralPath $Godot)) {
@@ -124,7 +148,7 @@ if (-not [IO.Path]::GetFileName($Godot).EndsWith('_console.exe', [StringComparis
 # 3. Restore NuGet packages (incl. M1 CommunityToolkit.HighPerformance / System.Numerics.Tensors / K4os.Compression.LZ4) and compile
 $csproj = Join-Path $shellRoot 'DealOrForceAndroid.csproj'
 $restoreArgs = @('restore', $csproj, '--nologo')
-$buildArgs = @('build', $csproj, '--no-restore', '--nologo')
+$buildArgs = @('build', $csproj, '-c', $buildConfig, '--no-restore', '--nologo')
 if ($CoreDir) {
     $restoreArgs += "-p:DoFCoreDir=$CoreDir"
     $buildArgs += "-p:DoFCoreDir=$CoreDir"
@@ -133,13 +157,13 @@ Write-Host '== restoring NuGet packages for DealOrForceAndroid.csproj ==' -Foreg
 & dotnet @restoreArgs
 if ($LASTEXITCODE -ne 0) { throw "dotnet restore failed (exit $LASTEXITCODE)." }
 
-Write-Host '== compiling DealOrForceAndroid.csproj ==' -ForegroundColor Cyan
+Write-Host "== compiling DealOrForceAndroid.csproj (-c $buildConfig) ==" -ForegroundColor Cyan
 & dotnet @buildArgs
 if ($LASTEXITCODE -ne 0) { throw "dotnet build failed (exit $LASTEXITCODE)." }
 
 # 4. Import assets + export APK/AAB
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $artifactPath) | Out-Null
-$mode = if ($Release) { '--export-release' } else { '--export-debug' }
+$mode = if ($useReleaseExport) { '--export-release' } else { '--export-debug' }
 $prevPref = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
 try {
