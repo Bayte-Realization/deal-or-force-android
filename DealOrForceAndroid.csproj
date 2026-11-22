@@ -27,6 +27,7 @@
     <!-- Mobile-safe GC & trimming policy (Decision-1: 96% Workstation GC, 97% untrimmed APK). -->
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <AndroidEnableSGenConcurrent>true</AndroidEnableSGenConcurrent>
     <PublishTrimmed>false</PublishTrimmed>
 
     <!-- Keep synced F# Rules project, raw game/ assets, build/, Tools/, and core/ out of C# default globs. -->

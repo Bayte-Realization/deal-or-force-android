@@ -168,13 +168,15 @@ public partial class AndroidBootEntry : Control
             ? Godot.FileAccess.GetFileAsString(DataVersionResPath).Trim()
             : "dev";
 
-        // Fast path: already extracted for this build version!
+        // Fast path (< 5 ms): already extracted for this build version!
+        var fastSw = Stopwatch.StartNew();
         if (File.Exists(stampPath) &&
             File.Exists(Path.Combine(gameDir, "map_data", "definition.csv")) &&
             File.Exists(Path.Combine(gameDir, "map_data", "provinces.png")) &&
             File.Exists(Path.Combine(gameDir, "map_data", "compiled.json")) &&
             string.Equals(File.ReadAllText(stampPath).Trim(), expectedVersion, StringComparison.Ordinal))
         {
+            LogBootCachePresence(gameDir, fastSkip: true, fastSw.ElapsedMilliseconds);
             _phaseText = "Game data ready. Starting...";
             _extractionSucceeded = true;
             _extractionDone = true;
@@ -322,6 +324,7 @@ public partial class AndroidBootEntry : Control
             GD.Print($"[android-boot] workers={workerCount} extracted={toExtract.Count} skipped={skippedFiles} " +
                      $"dirs={createdDirs.Count} archive_mb={totalBytes / (1024.0 * 1024.0):0.1} " +
                      $"staged_ms={stagedMs} unpack_ms={unpackSw.ElapsedMilliseconds} total_ms={totalSw.ElapsedMilliseconds}");
+            LogBootCachePresence(gameDir, fastSkip: false, totalSw.ElapsedMilliseconds);
             _phaseText = "World data ready!";
             _extractionSucceeded = true;
         }
@@ -341,7 +344,7 @@ public partial class AndroidBootEntry : Control
 
     private void ExtractSliceWorker(string zipPath, List<ZipExtractItem> items, int workerIndex, int workerCount)
     {
-        var copyBuffer = new byte[262144]; // Per-worker reusable 256 KB buffer (0 per-entry GC churn)
+        var copyBuffer = new byte[65536]; // Per-worker reusable 64 KB buffer (256 KB total across 4 workers, 0 per-entry GC churn)
         using var fs = new FileStream(zipPath, FileMode.Open, System.IO.FileAccess.Read, FileShare.Read, 131072, FileOptions.RandomAccess);
         using var archive = new ZipArchive(fs, ZipArchiveMode.Read, leaveOpen: false);
         var entries = archive.Entries;
@@ -369,6 +372,19 @@ public partial class AndroidBootEntry : Control
 
         if (localCompleted > 0)
             Interlocked.Add(ref _extractedFiles, localCompleted);
+    }
+
+    private static void LogBootCachePresence(string gameDir, bool fastSkip, long elapsedMs)
+    {
+        var cacheDir = Path.Combine(gameDir, "cache");
+        long SizeOf(string name)
+        {
+            var p = Path.Combine(cacheDir, name);
+            return File.Exists(p) ? new FileInfo(p).Length : -1L;
+        }
+        GD.Print($"[android-boot] cache_ready fast_skip={fastSkip} ms={elapsedMs} " +
+                 $"map_boot_v2={SizeOf("map_boot_v2.bin")}B hydrology_v2={SizeOf("hydrology_v2.bin")}B " +
+                 $"political_rasters_v1={SizeOf("political_rasters_v1.bin")}B");
     }
 
     private static Dictionary<string, string> LoadPackManifest(string manifestPath)

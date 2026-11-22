@@ -150,19 +150,20 @@ foreach ($sub in $resSubfolders) {
     }
 }
 
-# 4. Optional pre-bake of map_boot_v2.bin + hydrology_v2.bin from compiled core assembly
+# 4. Optional pre-bake of map_boot_v2.bin + hydrology_v2.bin + political_rasters_v1.bin from compiled core assembly
 $cacheDir = Join-Path $shellRoot 'cache'
 $prebakedMapCache = Join-Path $cacheDir 'map_boot_v2.bin'
 $prebakedHydroCache = Join-Path $cacheDir 'hydrology_v2.bin'
+$prebakedPolCache = Join-Path $cacheDir 'political_rasters_v1.bin'
 
 if ($PrebakeMapCache) {
-    Write-Host '== 3b/4 pre-baking cache/map_boot_v2.bin + cache/hydrology_v2.bin ==' -ForegroundColor Cyan
+    Write-Host '== 3b/4 pre-baking cache/map_boot_v2.bin + hydrology_v2.bin + political_rasters_v1.bin ==' -ForegroundColor Cyan
     $coreBin = Join-Path $resolvedCore '.godot\mono\temp\bin\Debug'
     if (-not (Test-Path -LiteralPath (Join-Path $coreBin 'DealOrForce.dll'))) {
-        throw "Cannot pre-bake v2 caches: missing '$coreBin\DealOrForce.dll'. Build DealOrForce.csproj in core first."
+        throw "Cannot pre-bake v2/v1 caches: missing '$coreBin\DealOrForce.dll'. Build DealOrForce.csproj in core first."
     }
     New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
-    $tmpBake = Join-Path $env:TEMP ('dof_prebake_v6_' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    $tmpBake = Join-Path $env:TEMP ('dof_prebake_v7_' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
     New-Item -ItemType Directory -Force -Path $tmpBake | Out-Null
     try {
         $dllRefs = Get-ChildItem -LiteralPath $coreBin -Filter '*.dll' -File | ForEach-Object {
@@ -188,6 +189,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Threading.Tasks;
 using DealOrForce;
 using DealOrForce.Simulation;
 
@@ -267,18 +269,100 @@ if (!MapBootCache.TryWriteHydrology(cacheDir, fp, w, h, hydroData, out var hydro
 if (!MapBootCache.TryReadHydrology(cacheDir, fp, w, h, out var restoredHydro, out var hydroReadErr))
     throw new InvalidOperationException("MapBootCache.TryReadHydrology verification failed: " + hydroReadErr);
 
+// 3. Pre-bake LZ4-compressed political_rasters_v1.bin matching GlobePresentation.BuildPoliticalMap 1:1 path
+var politicalScaleField = gpType.GetField("PoliticalScale", flags);
+var politicalScale = politicalScaleField is not null ? Convert.ToInt32(politicalScaleField.GetRawConstantValue() ?? politicalScaleField.GetValue(null)) : 3;
+var politicalWidth = w / politicalScale;
+var politicalHeight = h / politicalScale;
+var plateProvinces = new ushort[politicalWidth * politicalHeight];
+var plateHolders = new ushort[politicalWidth * politicalHeight];
+var plateGeography = new byte[politicalWidth * politicalHeight];
+var plateClass = new byte[politicalWidth * politicalHeight];
+var regionIds = new byte[w * h * 2];
+var provinceIds = new byte[w * h * 2];
+var nationIds = new byte[w * h * 2];
+var cellToProvince = provinces.CellToProvince;
+var provinceToNation = provinces.ProvinceToNation;
+var provinceToState = provinces.ProvinceToState;
+
+Parallel.For(0, politicalHeight, band =>
+{
+    var yStart = band * politicalScale;
+    var yEnd = Math.Min(yStart + politicalScale, h);
+    var plateRow = band * politicalWidth;
+    for (var y = yStart; y < yEnd; y++)
+    {
+        var row = y * w;
+        var southRow = (y + 1 < h ? y + 1 : h - 1) * w;
+        var northRow = (y > 0 ? y - 1 : 0) * w;
+        var idWrite = row * 2;
+        for (var x = 0; x < w; x++, idWrite += 2)
+        {
+            var index = row + x;
+            var provinceId = cellToProvince[index];
+            var controlId = provinceId > 0 ? provinceToNation[provinceId] : control[index];
+            var regionId = provinceId > 0 ? provinceToState[provinceId] : states[index];
+            nationIds[idWrite] = (byte)(controlId & 0xFF);
+            nationIds[idWrite + 1] = (byte)((controlId >> 8) & 0xFF);
+            regionIds[idWrite] = (byte)(regionId & 0xFF);
+            regionIds[idWrite + 1] = (byte)((regionId >> 8) & 0xFF);
+            if (provinceId > 0)
+            {
+                provinceIds[idWrite] = (byte)(provinceId & 0xFF);
+                provinceIds[idWrite + 1] = (byte)((provinceId >> 8) & 0xFF);
+            }
+            if (controlId == 0) continue;
+
+            var east = row + (x + 1 == w ? 0 : x + 1);
+            var west = row + (x == 0 ? w - 1 : x - 1);
+            var south = southRow + x;
+            var north = northRow + x;
+            var shore = control[east] == 0 || control[west] == 0 || control[south] == 0 || control[north] == 0;
+            var frontier = control[east] != controlId || control[west] != controlId ||
+                control[south] != controlId || control[north] != controlId;
+            var regionLine = states[east] != regionId || states[west] != regionId ||
+                states[south] != regionId || states[north] != regionId;
+            var cell = plateRow + (x / politicalScale);
+            if (shore) plateGeography[cell] |= PoliticalPlate.Coast;
+            if (regionLine) plateGeography[cell] |= PoliticalPlate.RegionLine;
+            var cellClass = (byte)(frontier ? 3 : regionLine ? 2 : 1);
+            if (cellClass <= plateClass[cell]) continue;
+            plateClass[cell] = cellClass;
+            plateProvinces[cell] = provinceId;
+            plateHolders[cell] = controlId;
+        }
+    }
+});
+
+var polData = new PoliticalRasterBootCacheData
+{
+    PlateProvinces = plateProvinces,
+    PlateHolders = plateHolders,
+    PlateGeography = plateGeography,
+    PlateClass = plateClass,
+    RegionIds = regionIds,
+    ProvinceIds = provinceIds,
+    NationIds = nationIds
+};
+if (!MapBootCache.TryWritePoliticalRasters(cacheDir, fp, w, h, politicalScale, polData, out var polErr))
+    throw new InvalidOperationException("MapBootCache.TryWritePoliticalRasters failed: " + polErr);
+if (!MapBootCache.TryReadPoliticalRasters(cacheDir, fp, w, h, politicalScale, out var restoredPol, out var polReadErr))
+    throw new InvalidOperationException("MapBootCache.TryReadPoliticalRasters verification failed: " + polReadErr);
+
 var mapBytes = new FileInfo(Path.Combine(cacheDir, MapBootCache.FileName)).Length;
 var hydroBytes = new FileInfo(Path.Combine(cacheDir, MapBootCache.HydrologyFileName)).Length;
-Console.WriteLine("PREBAKE_V2_OK map_boot_v2=" + mapBytes + " B hydrology_v2=" + hydroBytes +
-    " B fp=" + fp + " provinces=" + restoredMap.Provinces.ProvinceCount +
+var polBytes = new FileInfo(Path.Combine(cacheDir, MapBootCache.PoliticalRasterFileName)).Length;
+Console.WriteLine("PREBAKE_M3A_OK map_boot_v2=" + mapBytes + " B hydrology_v2=" + hydroBytes +
+    " B political_rasters_v1=" + polBytes + " B fp=" + fp + " scale=" + politicalScale +
+    " provinces=" + restoredMap.Provinces.ProvinceCount +
     " lakeR8=" + restoredHydro.LakeSdfR8.Length + " riverRgba8=" + restoredHydro.RiverCentreRgba8.Length +
-    " ms=" + sw.ElapsedMilliseconds);
+    " plateCells=" + restoredPol.PlateProvinces.Length + " ms=" + sw.ElapsedMilliseconds);
 "@
         [IO.File]::WriteAllText((Join-Path $tmpBake 'Program.cs'), $progText, [Text.UTF8Encoding]::new($false))
         $dotnet64 = 'C:\Program Files\dotnet'
         if (Test-Path -LiteralPath (Join-Path $dotnet64 'dotnet.exe')) { $env:PATH = "$dotnet64;$env:PATH" }
         & dotnet run --project (Join-Path $tmpBake 'prebake.csproj') --nologo
-        if ($LASTEXITCODE -ne 0) { throw "Pre-bake of map_boot_v2.bin + hydrology_v2.bin failed (exit $LASTEXITCODE)." }
+        if ($LASTEXITCODE -ne 0) { throw "Pre-bake of map_boot_v2.bin + hydrology_v2.bin + political_rasters_v1.bin failed (exit $LASTEXITCODE)." }
     } finally {
         if (Test-Path -LiteralPath $tmpBake) { Remove-Item -LiteralPath $tmpBake -Recurse -Force -ErrorAction SilentlyContinue }
     }
@@ -314,14 +398,16 @@ foreach ($f in Get-ChildItem -LiteralPath $coreGameDir -File) {
 $totalBytes = ($packFiles | Measure-Object -Property Length -Sum).Sum
 $hasMapCache = Test-Path -LiteralPath $prebakedMapCache
 $hasHydroCache = Test-Path -LiteralPath $prebakedHydroCache
+$hasPolCache = Test-Path -LiteralPath $prebakedPolCache
 $mapCacheBytes = if ($hasMapCache) { (Get-Item -LiteralPath $prebakedMapCache).Length } else { 0 }
 $hydroCacheBytes = if ($hasHydroCache) { (Get-Item -LiteralPath $prebakedHydroCache).Length } else { 0 }
-$stamp = "$gameVersion-$coreCommit-$($packFiles.Count)-$totalBytes-v6-mb$mapCacheBytes-hy$hydroCacheBytes-music$([int](-not $ExcludeMusic))"
+$polCacheBytes = if ($hasPolCache) { (Get-Item -LiteralPath $prebakedPolCache).Length } else { 0 }
+$stamp = "$gameVersion-$coreCommit-$($packFiles.Count)-$totalBytes-v7-mb$mapCacheBytes-hy$hydroCacheBytes-pr$polCacheBytes-music$([int](-not $ExcludeMusic))"
 $existingStamp = if (Test-Path -LiteralPath $verPath) { (Get-Content -LiteralPath $verPath -Raw).Trim() } else { '' }
 
 if (-not $ForceRepackZip -and (Test-Path -LiteralPath $zipPath) -and ($existingStamp -eq $stamp)) {
     $zipMb = [math]::Round((Get-Item -LiteralPath $zipPath).Length / 1MB, 1)
-    Write-Host "  android_game_fs.zip up-to-date ($zipMb MB, $($packFiles.Count) files, map_v2=$mapCacheBytes B, hydro_v2=$hydroCacheBytes B, stamp=$stamp)" -ForegroundColor Green
+    Write-Host "  android_game_fs.zip up-to-date ($zipMb MB, $($packFiles.Count) files, map_v2=$mapCacheBytes B, hydro_v2=$hydroCacheBytes B, pol_v1=$polCacheBytes B, stamp=$stamp)" -ForegroundColor Green
 } else {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -349,6 +435,11 @@ if (-not $ForceRepackZip -and (Test-Path -LiteralPath $zipPath) -and ($existingS
             # hydrology_v2.bin is already internally Deflate-compressed by MapBootCache.TryWriteHydrology!
             $null = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
                 $archive, $prebakedHydroCache, 'cache/hydrology_v2.bin', [System.IO.Compression.CompressionLevel]::NoCompression)
+        }
+        if ($hasPolCache) {
+            # political_rasters_v1.bin is already internally LZ4-compressed by MapBootCache.TryWritePoliticalRasters!
+            $null = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $archive, $prebakedPolCache, 'cache/political_rasters_v1.bin', [System.IO.Compression.CompressionLevel]::NoCompression)
         }
     } finally {
         $archive.Dispose()
