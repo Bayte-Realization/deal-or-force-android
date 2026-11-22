@@ -14,7 +14,8 @@ param(
     [switch]$VerifyOnly,
     [switch]$ExcludeMusic,
     [switch]$ForceRepackZip,
-    [switch]$PrebakeMapCache
+    [switch]$PrebakeMapCache,
+    [switch]$ExcludeTerrainLoosePngs
 )
 
 $ErrorActionPreference = 'Stop'
@@ -150,21 +151,27 @@ foreach ($sub in $resSubfolders) {
     }
 }
 
-# 4. Optional pre-bake of map_boot_v2.bin + hydrology_v2.bin + political_rasters_v1.bin + lakes_boot_v1.bin from compiled core assembly
+# 4. Clean stale v1 cache and optionally pre-bake all binary caches + sprite_index_v1.json
 $cacheDir = Join-Path $shellRoot 'cache'
+$staleV1Cache = Join-Path $cacheDir 'map_boot_v1.bin'
+if (Test-Path -LiteralPath $staleV1Cache) {
+    Remove-Item -LiteralPath $staleV1Cache -Force
+    Write-Host '  removed stale cache/map_boot_v1.bin' -ForegroundColor DarkGray
+}
 $prebakedMapCache = Join-Path $cacheDir 'map_boot_v2.bin'
 $prebakedHydroCache = Join-Path $cacheDir 'hydrology_v2.bin'
 $prebakedPolCache = Join-Path $cacheDir 'political_rasters_v1.bin'
 $prebakedLakeCache = Join-Path $cacheDir 'lakes_boot_v1.bin'
+$prebakedSpriteIndex = Join-Path $cacheDir 'sprite_index_v1.json'
 
 if ($PrebakeMapCache) {
-    Write-Host '== 3b/4 pre-baking cache/map_boot_v2.bin + hydrology_v2.bin + political_rasters_v1.bin + lakes_boot_v1.bin ==' -ForegroundColor Cyan
+    Write-Host '== 3b/4 pre-baking cache/map_boot_v2.bin (w/ TerrainSurfaceSlots) + hydrology_v2 + political_rasters_v1 + lakes_boot_v1 + sprite_index_v1 ==' -ForegroundColor Cyan
     $coreBin = Join-Path $resolvedCore '.godot\mono\temp\bin\Debug'
     if (-not (Test-Path -LiteralPath (Join-Path $coreBin 'DealOrForce.dll'))) {
         throw "Cannot pre-bake v2/v1 caches: missing '$coreBin\DealOrForce.dll'. Build DealOrForce.csproj in core first."
     }
     New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
-    $tmpBake = Join-Path $env:TEMP ('dof_prebake_v7_' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    $tmpBake = Join-Path $env:TEMP ('dof_prebake_v8_' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
     New-Item -ItemType Directory -Force -Path $tmpBake | Out-Null
     try {
         $dllRefs = Get-ChildItem -LiteralPath $coreBin -Filter '*.dll' -File | ForEach-Object {
@@ -222,6 +229,11 @@ var fp = MapRasterCatalog.RegionFingerprint(states);
 if (!MapRasterCatalog.TryBuildProvinceTopology(states, control, w, h, out var provinces, out var provSrc))
     throw new InvalidOperationException("TryBuildProvinceTopology failed: " + provSrc);
 
+// Ensure TerrainSurfaceSlots (5760x2880) are populated before baking map_boot_v2.bin so Android skips
+// decoding 5760x2880 terrain.png on every launch (saves 2-4 s on phone/BlueStacks!).
+if (provinces.TerrainSurfaceSlots is null || provinces.TerrainSurfaceSlots.Length != w * h)
+    provinces.AttachTerrain();
+
 var hydrology = HydrologyCatalog.BuildRaster(w, h);
 provinces.AttachHydrology(hydrology);
 
@@ -246,13 +258,15 @@ var bundle = new MapBootCacheData
     CountryAnchors = cachedCountry,
     RegionAnchors = cachedRegion,
     RiverAnchors = cachedRiver,
-    HasTerrainSurfaceSlots = false
+    HasTerrainSurfaceSlots = provinces.TerrainSurfaceSlots is not null && provinces.TerrainSurfaceSlots.Length == w * h
 };
 
-if (!MapBootCache.TryWrite(cacheDir, fp, bundle, out var mapErr, includeTerrainSurfaceSlots: false))
+if (!MapBootCache.TryWrite(cacheDir, fp, bundle, out var mapErr, includeTerrainSurfaceSlots: true))
     throw new InvalidOperationException("MapBootCache.TryWrite failed: " + mapErr);
 if (!MapBootCache.TryRead(cacheDir, fp, w, h, out var restoredMap, out var mapReadErr))
     throw new InvalidOperationException("MapBootCache.TryRead verification failed: " + mapReadErr);
+if (!restoredMap.HasTerrainSurfaceSlots || restoredMap.Provinces.TerrainSurfaceSlots.Length != w * h)
+    throw new InvalidOperationException("map_boot_v2.bin missing expected TerrainSurfaceSlots!");
 
 var lakeSdf = HydrologySurfaceData.BuildLakeSdf(hydrology);
 var riverCourses = hydrology.AuthoredRivers
@@ -364,13 +378,41 @@ using (var br = new BinaryReader(File.OpenRead(lakeFile)))
 if (lakeMagic != LakeRegions.BootCacheMagic || lakeVer != LakeRegions.BootCacheFormatVersion)
     throw new InvalidOperationException("lakes_boot_v1.bin header mismatch: magic=0x" + lakeMagic.ToString("X8") + " ver=" + lakeVer);
 
+// 5. Pre-bake and read-back verify sprite_index_v1.json via SpriteCatalog.WritePrebakedIndex / TryReadPrebakedIndex
+long spriteIndexBytes = 0;
+int spriteIndexCount = 0;
+int spriteShaderCount = 0;
+var spriteIndexPath = Path.Combine(cacheDir, "sprite_index_v1.json");
+var writeIdxMethod = typeof(SpriteCatalog).GetMethod("WritePrebakedIndex", flags);
+if (writeIdxMethod is not null)
+{
+    var written = Convert.ToInt32(InvokeWithDefaults(writeIdxMethod, Path.Combine(coreRoot, "game"), spriteIndexPath) ?? 0);
+    if (!File.Exists(spriteIndexPath) || written <= 0)
+        throw new InvalidOperationException("SpriteCatalog.WritePrebakedIndex produced empty index: count=" + written);
+    spriteIndexBytes = new FileInfo(spriteIndexPath).Length;
+    var readIdxMethod = typeof(SpriteCatalog).GetMethod("TryReadPrebakedIndex", flags);
+    if (readIdxMethod is not null)
+    {
+        var readArgs = new object[] { spriteIndexPath, 0, 0 };
+        var ok = (bool)(readIdxMethod.Invoke(null, readArgs) ?? false);
+        if (!ok) throw new InvalidOperationException("SpriteCatalog.TryReadPrebakedIndex verification failed!");
+        spriteIndexCount = (int)readArgs[1];
+        spriteShaderCount = (int)readArgs[2];
+    }
+    else
+    {
+        spriteIndexCount = written;
+    }
+}
+
 var mapBytes = new FileInfo(Path.Combine(cacheDir, MapBootCache.FileName)).Length;
 var hydroBytes = new FileInfo(Path.Combine(cacheDir, MapBootCache.HydrologyFileName)).Length;
 var polBytes = new FileInfo(Path.Combine(cacheDir, MapBootCache.PoliticalRasterFileName)).Length;
 var lakeBytes = new FileInfo(lakeFile).Length;
-Console.WriteLine("PREBAKE_M3A_OK map_boot_v2=" + mapBytes + " B hydrology_v2=" + hydroBytes +
+Console.WriteLine("PREBAKE_M5_OK map_boot_v2=" + mapBytes + " B (terrainSlots=true) hydrology_v2=" + hydroBytes +
     " B political_rasters_v1=" + polBytes + " B lakes_boot_v1=" + lakeBytes +
-    " B fp=" + fp + " scale=" + politicalScale +
+    " B sprite_index_v1=" + spriteIndexBytes + " B (sprites=" + spriteIndexCount + " shaders=" + spriteShaderCount +
+    ") fp=" + fp + " scale=" + politicalScale +
     " provinces=" + restoredMap.Provinces.ProvinceCount +
     " lakeR8=" + restoredHydro.LakeSdfR8.Length + " riverRgba8=" + restoredHydro.RiverCentreRgba8.Length +
     " plateCells=" + restoredPol.PlateProvinces.Length + " lakeMagic=0x" + lakeMagic.ToString("X8") +
@@ -380,36 +422,52 @@ Console.WriteLine("PREBAKE_M3A_OK map_boot_v2=" + mapBytes + " B hydrology_v2=" 
         $dotnet64 = 'C:\Program Files\dotnet'
         if (Test-Path -LiteralPath (Join-Path $dotnet64 'dotnet.exe')) { $env:PATH = "$dotnet64;$env:PATH" }
         & dotnet run --project (Join-Path $tmpBake 'prebake.csproj') --nologo
-        if ($LASTEXITCODE -ne 0) { throw "Pre-bake of map_boot_v2.bin + hydrology_v2.bin + political_rasters_v1.bin failed (exit $LASTEXITCODE)." }
+        if ($LASTEXITCODE -ne 0) { throw "Pre-bake of M5 caches failed (exit $LASTEXITCODE)." }
     } finally {
         if (Test-Path -LiteralPath $tmpBake) { Remove-Item -LiteralPath $tmpBake -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
 
-# 5. Pack android_game_fs.zip (+ android_game_fs.version) for fast parallel first-boot extraction
-Write-Host '== 4/4 building res://android_game_fs.zip for Android first-boot unpack ==' -ForegroundColor Cyan
+# 5. Pack android_game_fs.zip (+ android_game_fs.version) using .NET 10 ApkZipTool (TRUE Method 0 STORED!)
+Write-Host '== 4/4 building res://android_game_fs.zip (TRUE Method 0 STORED via .NET 10 ApkZipTool) ==' -ForegroundColor Cyan
 $zipPath = Join-Path $shellRoot 'android_game_fs.zip'
 $verPath = Join-Path $shellRoot 'android_game_fs.version'
 $coreGameDir = Join-Path $resolvedCore 'game'
 
-$excludedTopDirs = @('extensions')
+$excludedTopDirs = @('extensions', 'cache')
 if ($ExcludeMusic) { $excludedTopDirs += 'music' }
 
-# Gather files deterministically (audio recordings .ogg/.mp3/.wav ship natively imported in Godot .pck
-# so AudioAssets.Load loads them via GD.Load without duplicating 100 MB in android_game_fs.zip,
-# while all sound/*.json and music/*.json declarations ARE unpacked for SoundCatalog & MusicCatalog!).
+# When pre-baked cache/sprite_index_v1.json is available, skip packing .pck-duplicated image assets
+# under game/gfx/{flags,interface,globe,events,atmosphere,loading,leaders,portraits} (~122 MB / 4,400+ files!)
+# while preserving all JSON/shader/model files and (optionally) terrain/water PNGs if still read from disk.
+$hasSpriteIndex = Test-Path -LiteralPath $prebakedSpriteIndex
+$pckDuplicatedGfxDirs = @('flags', 'interface', 'globe', 'events', 'atmosphere', 'loading', 'leaders', 'portraits')
+if ($ExcludeTerrainLoosePngs) { $pckDuplicatedGfxDirs += @('terrain', 'water') }
+$imageExts = @('.png', '.jpg', '.jpeg', '.webp', '.svg', '.bmp', '.tga', '.dds', '.ktx')
+
 $packFiles = New-Object System.Collections.Generic.List[IO.FileInfo]
+$skippedPckGfx = 0
 foreach ($dir in Get-ChildItem -LiteralPath $coreGameDir -Directory) {
     if ($excludedTopDirs -contains $dir.Name) { continue }
     $isAudioDir = $dir.Name -in @('sound', 'music')
+    $isGfxDir = $dir.Name -eq 'gfx'
     foreach ($f in Get-ChildItem -LiteralPath $dir.FullName -Recurse -File) {
-        if ($f.Extension -in @('.import', '.bak', '.tmp', '.dll', '.exe', '.pdb')) { continue }
-        if ($isAudioDir -and ($f.Extension.ToLowerInvariant() -in @('.ogg', '.mp3', '.wav'))) { continue }
+        $extLower = $f.Extension.ToLowerInvariant()
+        if ($extLower -in @('.import', '.bak', '.tmp', '.dll', '.exe', '.pdb')) { continue }
+        if ($isAudioDir -and ($extLower -in @('.ogg', '.mp3', '.wav'))) { continue }
+        if ($isGfxDir -and $hasSpriteIndex -and ($extLower -in $imageExts)) {
+            $relFromGfx = $f.FullName.Substring($dir.FullName.Length + 1)
+            $subDir = ($relFromGfx -split '[\\/]')[0].ToLowerInvariant()
+            if ($pckDuplicatedGfxDirs -contains $subDir) {
+                $skippedPckGfx++
+                continue
+            }
+        }
         $packFiles.Add($f)
     }
 }
 foreach ($f in Get-ChildItem -LiteralPath $coreGameDir -File) {
-    if ($f.Extension -in @('.import', '.bak', '.tmp', '.dll', '.exe', '.pdb')) { continue }
+    if ($f.Extension.ToLowerInvariant() -in @('.import', '.bak', '.tmp', '.dll', '.exe', '.pdb')) { continue }
     $packFiles.Add($f)
 }
 
@@ -422,56 +480,42 @@ $mapCacheBytes = if ($hasMapCache) { (Get-Item -LiteralPath $prebakedMapCache).L
 $hydroCacheBytes = if ($hasHydroCache) { (Get-Item -LiteralPath $prebakedHydroCache).Length } else { 0 }
 $polCacheBytes = if ($hasPolCache) { (Get-Item -LiteralPath $prebakedPolCache).Length } else { 0 }
 $lakeCacheBytes = if ($hasLakeCache) { (Get-Item -LiteralPath $prebakedLakeCache).Length } else { 0 }
-$stamp = "$gameVersion-$coreCommit-$($packFiles.Count)-$totalBytes-v7-mb$mapCacheBytes-hy$hydroCacheBytes-pr$polCacheBytes-lk$lakeCacheBytes-music$([int](-not $ExcludeMusic))"
+$spriteCacheBytes = if ($hasSpriteIndex) { (Get-Item -LiteralPath $prebakedSpriteIndex).Length } else { 0 }
+$stamp = "$gameVersion-$coreCommit-$($packFiles.Count)-$totalBytes-v8-mb$mapCacheBytes-hy$hydroCacheBytes-pr$polCacheBytes-lk$lakeCacheBytes-sp$spriteCacheBytes-music$([int](-not $ExcludeMusic))"
 $existingStamp = if (Test-Path -LiteralPath $verPath) { (Get-Content -LiteralPath $verPath -Raw).Trim() } else { '' }
 
 if (-not $ForceRepackZip -and (Test-Path -LiteralPath $zipPath) -and ($existingStamp -eq $stamp)) {
     $zipMb = [math]::Round((Get-Item -LiteralPath $zipPath).Length / 1MB, 1)
-    Write-Host "  android_game_fs.zip up-to-date ($zipMb MB, $($packFiles.Count) files, map_v2=$mapCacheBytes B, hydro_v2=$hydroCacheBytes B, pol_v1=$polCacheBytes B, lake_v1=$lakeCacheBytes B, stamp=$stamp)" -ForegroundColor Green
+    Write-Host "  android_game_fs.zip up-to-date ($zipMb MB, $($packFiles.Count) files, skipped_pck_gfx=$skippedPckGfx, stamp=$stamp)" -ForegroundColor Green
 } else {
-    Add-Type -AssemblyName System.IO.Compression
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $tmpZip = $zipPath + '.tmp'
-    if (Test-Path -LiteralPath $tmpZip) { Remove-Item -LiteralPath $tmpZip -Force }
-    $archive = [System.IO.Compression.ZipFile]::Open($tmpZip, [System.IO.Compression.ZipArchiveMode]::Create)
-    try {
-        $baseLen = $coreGameDir.Length + 1
-        foreach ($f in $packFiles) {
-            $entryName = $f.FullName.Substring($baseLen).Replace('\', '/')
-            # STORE already-compressed media without wasting CPU on Android first-boot unpack;
-            # quickly deflate text/JSON/CSV/YAML/shaders.
-            $level = if ($f.Extension.ToLowerInvariant() -in @('.png', '.jpg', '.jpeg', '.webp', '.ogg', '.mp3', '.zip', '.gz', '.woff2')) {
-                [System.IO.Compression.CompressionLevel]::NoCompression
-            } else {
-                [System.IO.Compression.CompressionLevel]::Fastest
-            }
-            $null = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $f.FullName, $entryName, $level)
-        }
-        if ($hasMapCache) {
-            $null = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-                $archive, $prebakedMapCache, 'cache/map_boot_v2.bin', [System.IO.Compression.CompressionLevel]::Fastest)
-        }
-        if ($hasHydroCache) {
-            # hydrology_v2.bin is already internally Deflate-compressed by MapBootCache.TryWriteHydrology!
-            $null = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-                $archive, $prebakedHydroCache, 'cache/hydrology_v2.bin', [System.IO.Compression.CompressionLevel]::NoCompression)
-        }
-        if ($hasPolCache) {
-            # political_rasters_v1.bin is already internally LZ4-compressed by MapBootCache.TryWritePoliticalRasters!
-            $null = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-                $archive, $prebakedPolCache, 'cache/political_rasters_v1.bin', [System.IO.Compression.CompressionLevel]::NoCompression)
-        }
-        if ($hasLakeCache) {
-            $null = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-                $archive, $prebakedLakeCache, 'cache/lakes_boot_v1.bin', [System.IO.Compression.CompressionLevel]::Fastest)
-        }
-    } finally {
-        $archive.Dispose()
+    $storeExts = @('.png', '.jpg', '.jpeg', '.webp', '.ogg', '.mp3', '.zip', '.gz', '.woff2')
+    $manifestLines = New-Object System.Collections.Generic.List[string] ($packFiles.Count + 8)
+    $baseLen = $coreGameDir.Length + 1
+    foreach ($f in $packFiles) {
+        $entryName = $f.FullName.Substring($baseLen).Replace('\', '/')
+        $mode = if ($storeExts -contains $f.Extension.ToLowerInvariant()) { 'S' } else { 'D' }
+        $manifestLines.Add("$mode`t$entryName`t$($f.FullName)")
     }
-    Move-Item -LiteralPath $tmpZip -Destination $zipPath -Force
+    if ($hasMapCache) { $manifestLines.Add("D`tcache/map_boot_v2.bin`t$prebakedMapCache") }
+    if ($hasHydroCache) { $manifestLines.Add("S`tcache/hydrology_v2.bin`t$prebakedHydroCache") }
+    if ($hasPolCache) { $manifestLines.Add("S`tcache/political_rasters_v1.bin`t$prebakedPolCache") }
+    if ($hasLakeCache) { $manifestLines.Add("D`tcache/lakes_boot_v1.bin`t$prebakedLakeCache") }
+    if ($hasSpriteIndex) { $manifestLines.Add("D`tcache/sprite_index_v1.json`t$prebakedSpriteIndex") }
+
+    $tmpManifest = Join-Path $env:TEMP ('dof_fs_manifest_' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.tsv')
+    try {
+        [IO.File]::WriteAllLines($tmpManifest, $manifestLines, [Text.UTF8Encoding]::new($false))
+        $dotnet64 = 'C:\Program Files\dotnet'
+        if (Test-Path -LiteralPath (Join-Path $dotnet64 'dotnet.exe')) { $env:PATH = "$dotnet64;$env:PATH" }
+        $zipToolProj = Join-Path $shellRoot 'Tools\ApkZipTool\ApkZipTool.csproj'
+        & dotnet run --project $zipToolProj -c Release --nologo -- pack-fs $tmpManifest $zipPath
+        if ($LASTEXITCODE -ne 0) { throw "ApkZipTool pack-fs failed (exit $LASTEXITCODE)." }
+    } finally {
+        if (Test-Path -LiteralPath $tmpManifest) { Remove-Item -LiteralPath $tmpManifest -Force -ErrorAction SilentlyContinue }
+    }
     [IO.File]::WriteAllText($verPath, $stamp + "`n", [Text.UTF8Encoding]::new($false))
     $zipMb = [math]::Round((Get-Item -LiteralPath $zipPath).Length / 1MB, 1)
-    Write-Host "  packed android_game_fs.zip ($zipMb MB, $($packFiles.Count) files, stamp=$stamp)" -ForegroundColor Green
+    Write-Host "  packed android_game_fs.zip ($zipMb MB, $($packFiles.Count) files, skipped_pck_gfx=$skippedPckGfx, stamp=$stamp)" -ForegroundColor Green
 }
 
 Write-Host 'Core sync complete.' -ForegroundColor Green

@@ -182,6 +182,58 @@ if ($exportExit -ne 0) { throw "Godot export failed with exit code $exportExit."
 if (-not (Test-Path -LiteralPath $artifactPath -PathType Leaf)) {
     throw "Export finished without creating $artifactPath."
 }
+
+# 4b. Post-export APK STORED(0) upgrade + zipalign -p 4 + apksigner re-sign (for APKs)
+# Eliminates double-DEFLATE on assets/android_game_fs.zip and godot#105852 audio seek stalls on all 114 audio streams!
+if (-not $Release) {
+    $btDir = Join-Path $androidSdk 'build-tools\36.1.0'
+    if (-not (Test-Path -LiteralPath $btDir)) {
+        $btDir = (Get-ChildItem -LiteralPath (Join-Path $androidSdk 'build-tools') -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
+    }
+    $zipalign = Join-Path $btDir 'zipalign.exe'
+    $apksigner = Join-Path $btDir 'apksigner.bat'
+    if (-not (Test-Path -LiteralPath $zipalign)) { throw "Missing zipalign.exe in $btDir" }
+    if (-not (Test-Path -LiteralPath $apksigner)) { throw "Missing apksigner.bat in $btDir" }
+
+    $ksPath = $env:GODOT_ANDROID_KEYSTORE_RELEASE_PATH
+    $ksAlias = if ($env:GODOT_ANDROID_KEYSTORE_RELEASE_USER) { $env:GODOT_ANDROID_KEYSTORE_RELEASE_USER } else { 'androiddebugkey' }
+    $ksPass = if ($env:GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD) { $env:GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD } else { 'android' }
+    if (-not $ksPath) {
+        foreach ($ksCand in @(
+            (Join-Path $env:APPDATA 'Godot\keystores\debug.keystore'),
+            (Join-Path $env:USERPROFILE '.android\debug.keystore')
+        )) {
+            if (Test-Path -LiteralPath $ksCand -PathType Leaf) { $ksPath = $ksCand; break }
+        }
+    }
+    if (-not $ksPath) { throw 'Cannot re-sign STORED APK: no keystore found.' }
+
+    $zipToolProj = Join-Path $shellRoot 'Tools\ApkZipTool\ApkZipTool.csproj'
+    $unalignedApk = $artifactPath + '.stored.unaligned.apk'
+    $alignedApk = $artifactPath + '.stored.aligned.apk'
+    try {
+        Write-Host '== 4b/5 upgrading android_game_fs.zip + audio streams to TRUE STORED(0) ==' -ForegroundColor Cyan
+        & dotnet run --project $zipToolProj -c Release --nologo -- restore-apk $artifactPath $unalignedApk
+        if ($LASTEXITCODE -ne 0) { throw "ApkZipTool restore-apk failed (exit $LASTEXITCODE)." }
+
+        Write-Host '== 4c/5 zipalign -f -p 4 + apksigner sign & verify ==' -ForegroundColor Cyan
+        & $zipalign -f -p 4 $unalignedApk $alignedApk
+        if ($LASTEXITCODE -ne 0) { throw "zipalign failed (exit $LASTEXITCODE)." }
+
+        & $apksigner sign --ks $ksPath --ks-key-alias $ksAlias --ks-pass "pass:$ksPass" --out $artifactPath $alignedApk
+        if ($LASTEXITCODE -ne 0) { throw "apksigner sign failed (exit $LASTEXITCODE)." }
+
+        & $apksigner verify --print-certs $artifactPath
+        if ($LASTEXITCODE -ne 0) { throw "apksigner verify failed (exit $LASTEXITCODE)." }
+
+        & dotnet run --project $zipToolProj -c Release --nologo -- verify-stored $artifactPath
+        if ($LASTEXITCODE -ne 0) { throw "ApkZipTool verify-stored failed (exit $LASTEXITCODE)." }
+    } finally {
+        if (Test-Path -LiteralPath $unalignedApk) { Remove-Item -LiteralPath $unalignedApk -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $alignedApk) { Remove-Item -LiteralPath $alignedApk -Force -ErrorAction SilentlyContinue }
+    }
+}
+
 $sizeMb = [math]::Round((Get-Item -LiteralPath $artifactPath).Length / 1MB, 1)
 Write-Host "  Artifact ready: $artifactPath ($sizeMb MB)" -ForegroundColor Green
 
