@@ -13,7 +13,8 @@ param(
     [switch]$UpdateSubmodule,
     [switch]$VerifyOnly,
     [switch]$ExcludeMusic,
-    [switch]$ForceRepackZip
+    [switch]$ForceRepackZip,
+    [switch]$PrebakeMapCache
 )
 
 $ErrorActionPreference = 'Stop'
@@ -149,7 +150,141 @@ foreach ($sub in $resSubfolders) {
     }
 }
 
-# 4. Pack android_game_fs.zip (+ android_game_fs.version) for first-boot System.IO extraction
+# 4. Optional pre-bake of map_boot_v2.bin + hydrology_v2.bin from compiled core assembly
+$cacheDir = Join-Path $shellRoot 'cache'
+$prebakedMapCache = Join-Path $cacheDir 'map_boot_v2.bin'
+$prebakedHydroCache = Join-Path $cacheDir 'hydrology_v2.bin'
+
+if ($PrebakeMapCache) {
+    Write-Host '== 3b/4 pre-baking cache/map_boot_v2.bin + cache/hydrology_v2.bin ==' -ForegroundColor Cyan
+    $coreBin = Join-Path $resolvedCore '.godot\mono\temp\bin\Debug'
+    if (-not (Test-Path -LiteralPath (Join-Path $coreBin 'DealOrForce.dll'))) {
+        throw "Cannot pre-bake v2 caches: missing '$coreBin\DealOrForce.dll'. Build DealOrForce.csproj in core first."
+    }
+    New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+    $tmpBake = Join-Path $env:TEMP ('dof_prebake_v6_' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Force -Path $tmpBake | Out-Null
+    try {
+        $dllRefs = Get-ChildItem -LiteralPath $coreBin -Filter '*.dll' -File | ForEach-Object {
+            "    <Reference Include=""$($_.FullName)"" />"
+        }
+        $csprojText = @"
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+$($dllRefs -join "`n")
+  </ItemGroup>
+</Project>
+"@
+        [IO.File]::WriteAllText((Join-Path $tmpBake 'prebake.csproj'), $csprojText, [Text.UTF8Encoding]::new($false))
+        $coreRootEsc = $resolvedCore.Replace('\', '\\')
+        $cacheDirEsc = $cacheDir.Replace('\', '\\')
+        $progText = @"
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using DealOrForce;
+using DealOrForce.Simulation;
+
+static object InvokeWithDefaults(MethodInfo m, params object[] provided)
+{
+    var ps = m.GetParameters();
+    var args = new object[ps.Length];
+    for (var i = 0; i < ps.Length; i++)
+        args[i] = i < provided.Length ? provided[i] : ps[i].HasDefaultValue ? ps[i].DefaultValue : null;
+    return m.Invoke(null, args);
+}
+
+var coreRoot = "$coreRootEsc";
+var cacheDir = "$cacheDirEsc";
+Environment.CurrentDirectory = coreRoot;
+AppDomain.CurrentDomain.SetData("APP_CONTEXT_BASE_DIRECTORY", coreRoot + Path.DirectorySeparatorChar);
+
+var sw = Stopwatch.StartNew();
+MapRasterCatalog.ResetCatalog();
+TerrainCatalog.ResetCatalog();
+HydrologyCatalog.ResetCatalog();
+_ = Campaign.CreateBootstrap(20260830);
+var states = WorldMapSource.States;
+var control = WorldMapSource.Control;
+var w = WorldMapSource.Width;
+var h = WorldMapSource.Height;
+var fp = MapRasterCatalog.RegionFingerprint(states);
+
+if (!MapRasterCatalog.TryBuildProvinceTopology(states, control, w, h, out var provinces, out var provSrc))
+    throw new InvalidOperationException("TryBuildProvinceTopology failed: " + provSrc);
+
+var hydrology = HydrologyCatalog.BuildRaster(w, h);
+provinces.AttachHydrology(hydrology);
+
+var gpType = typeof(GlobePresentation);
+var asm = gpType.Assembly;
+var flags = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
+var tllType = asm.GetType("DealOrForce.TerritoryLabelLayout", throwOnError: true);
+var rllType = asm.GetType("DealOrForce.RiverLabelLayout", throwOnError: true);
+var countryAnchorsObj = InvokeWithDefaults(tllType.GetMethod("BuildTerritoryLabelAnchors", flags), control, w, h);
+var regionAnchorsObj = InvokeWithDefaults(gpType.GetMethod("BuildRegionAnchorsDownsampled", flags), states, w, h);
+var riverAnchorsObj = InvokeWithDefaults(rllType.GetMethod("BuildAnchors", flags), HydrologyCatalog.RiverFeatures);
+
+var cachedCountry = (CachedLabelAnchor[])InvokeWithDefaults(gpType.GetMethod("ToCachedAnchors", flags), countryAnchorsObj);
+var cachedRegion = (CachedLabelAnchor[])InvokeWithDefaults(gpType.GetMethod("ToCachedAnchors", flags), regionAnchorsObj);
+var cachedRiver = (CachedRiverAnchor[])InvokeWithDefaults(gpType.GetMethod("ToCachedRiverAnchors", flags), riverAnchorsObj);
+
+var bundle = new MapBootCacheData
+{
+    Provinces = provinces,
+    ProvinceSource = provSrc,
+    HydrologySource = hydrology.Source,
+    CountryAnchors = cachedCountry,
+    RegionAnchors = cachedRegion,
+    RiverAnchors = cachedRiver,
+    HasTerrainSurfaceSlots = false
+};
+
+if (!MapBootCache.TryWrite(cacheDir, fp, bundle, out var mapErr, includeTerrainSurfaceSlots: false))
+    throw new InvalidOperationException("MapBootCache.TryWrite failed: " + mapErr);
+if (!MapBootCache.TryRead(cacheDir, fp, w, h, out var restoredMap, out var mapReadErr))
+    throw new InvalidOperationException("MapBootCache.TryRead verification failed: " + mapReadErr);
+
+var lakeSdf = HydrologySurfaceData.BuildLakeSdf(hydrology);
+var riverCourses = hydrology.AuthoredRivers
+    ? RasterRiverCourses.Extract(hydrology)
+    : HydrologyCatalog.RiverFeatures;
+var riverCentre = HydrologySurfaceData.BuildCentreline(w, h, riverCourses);
+var hydroData = new HydrologyBootCacheData
+{
+    LakeSdfR8 = lakeSdf ?? Array.Empty<byte>(),
+    RiverCentreRgba8 = riverCentre ?? Array.Empty<byte>(),
+    HydrologySource = hydrology.Source ?? ""
+};
+if (!MapBootCache.TryWriteHydrology(cacheDir, fp, w, h, hydroData, out var hydroErr))
+    throw new InvalidOperationException("MapBootCache.TryWriteHydrology failed: " + hydroErr);
+if (!MapBootCache.TryReadHydrology(cacheDir, fp, w, h, out var restoredHydro, out var hydroReadErr))
+    throw new InvalidOperationException("MapBootCache.TryReadHydrology verification failed: " + hydroReadErr);
+
+var mapBytes = new FileInfo(Path.Combine(cacheDir, MapBootCache.FileName)).Length;
+var hydroBytes = new FileInfo(Path.Combine(cacheDir, MapBootCache.HydrologyFileName)).Length;
+Console.WriteLine("PREBAKE_V2_OK map_boot_v2=" + mapBytes + " B hydrology_v2=" + hydroBytes +
+    " B fp=" + fp + " provinces=" + restoredMap.Provinces.ProvinceCount +
+    " lakeR8=" + restoredHydro.LakeSdfR8.Length + " riverRgba8=" + restoredHydro.RiverCentreRgba8.Length +
+    " ms=" + sw.ElapsedMilliseconds);
+"@
+        [IO.File]::WriteAllText((Join-Path $tmpBake 'Program.cs'), $progText, [Text.UTF8Encoding]::new($false))
+        $dotnet64 = 'C:\Program Files\dotnet'
+        if (Test-Path -LiteralPath (Join-Path $dotnet64 'dotnet.exe')) { $env:PATH = "$dotnet64;$env:PATH" }
+        & dotnet run --project (Join-Path $tmpBake 'prebake.csproj') --nologo
+        if ($LASTEXITCODE -ne 0) { throw "Pre-bake of map_boot_v2.bin + hydrology_v2.bin failed (exit $LASTEXITCODE)." }
+    } finally {
+        if (Test-Path -LiteralPath $tmpBake) { Remove-Item -LiteralPath $tmpBake -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+# 5. Pack android_game_fs.zip (+ android_game_fs.version) for fast parallel first-boot extraction
 Write-Host '== 4/4 building res://android_game_fs.zip for Android first-boot unpack ==' -ForegroundColor Cyan
 $zipPath = Join-Path $shellRoot 'android_game_fs.zip'
 $verPath = Join-Path $shellRoot 'android_game_fs.version'
@@ -177,15 +312,16 @@ foreach ($f in Get-ChildItem -LiteralPath $coreGameDir -File) {
 }
 
 $totalBytes = ($packFiles | Measure-Object -Property Length -Sum).Sum
-$prebakedCache = Join-Path $shellRoot 'cache\map_boot_v1.bin'
-$hasPrebaked = Test-Path -LiteralPath $prebakedCache
-$cacheBytes = if ($hasPrebaked) { (Get-Item -LiteralPath $prebakedCache).Length } else { 0 }
-$stamp = "$gameVersion-$coreCommit-$($packFiles.Count)-$totalBytes-v5-cache$cacheBytes-music$([int](-not $ExcludeMusic))"
+$hasMapCache = Test-Path -LiteralPath $prebakedMapCache
+$hasHydroCache = Test-Path -LiteralPath $prebakedHydroCache
+$mapCacheBytes = if ($hasMapCache) { (Get-Item -LiteralPath $prebakedMapCache).Length } else { 0 }
+$hydroCacheBytes = if ($hasHydroCache) { (Get-Item -LiteralPath $prebakedHydroCache).Length } else { 0 }
+$stamp = "$gameVersion-$coreCommit-$($packFiles.Count)-$totalBytes-v6-mb$mapCacheBytes-hy$hydroCacheBytes-music$([int](-not $ExcludeMusic))"
 $existingStamp = if (Test-Path -LiteralPath $verPath) { (Get-Content -LiteralPath $verPath -Raw).Trim() } else { '' }
 
 if (-not $ForceRepackZip -and (Test-Path -LiteralPath $zipPath) -and ($existingStamp -eq $stamp)) {
     $zipMb = [math]::Round((Get-Item -LiteralPath $zipPath).Length / 1MB, 1)
-    Write-Host "  android_game_fs.zip up-to-date ($zipMb MB, $($packFiles.Count) files, prebakedCache=$cacheBytes B, stamp=$stamp)" -ForegroundColor Green
+    Write-Host "  android_game_fs.zip up-to-date ($zipMb MB, $($packFiles.Count) files, map_v2=$mapCacheBytes B, hydro_v2=$hydroCacheBytes B, stamp=$stamp)" -ForegroundColor Green
 } else {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -205,9 +341,14 @@ if (-not $ForceRepackZip -and (Test-Path -LiteralPath $zipPath) -and ($existingS
             }
             $null = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $f.FullName, $entryName, $level)
         }
-        if ($hasPrebaked) {
+        if ($hasMapCache) {
             $null = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-                $archive, $prebakedCache, 'cache/map_boot_v1.bin', [System.IO.Compression.CompressionLevel]::Fastest)
+                $archive, $prebakedMapCache, 'cache/map_boot_v2.bin', [System.IO.Compression.CompressionLevel]::Fastest)
+        }
+        if ($hasHydroCache) {
+            # hydrology_v2.bin is already internally Deflate-compressed by MapBootCache.TryWriteHydrology!
+            $null = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $archive, $prebakedHydroCache, 'cache/hydrology_v2.bin', [System.IO.Compression.CompressionLevel]::NoCompression)
         }
     } finally {
         $archive.Dispose()

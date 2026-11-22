@@ -16,6 +16,7 @@ param(
     [string]$DeviceSerial,
     [switch]$SkipSync,
     [switch]$ExcludeMusic,
+    [switch]$PrebakeMapCache,
     [switch]$DryRun
 )
 
@@ -78,6 +79,7 @@ $syncArgs = @{}
 if ($CoreDir) { $syncArgs['CoreDir'] = $CoreDir }
 if ($DryRun) { $syncArgs['VerifyOnly'] = $true }
 if ($ExcludeMusic) { $syncArgs['ExcludeMusic'] = $true }
+if ($PrebakeMapCache) { $syncArgs['PrebakeMapCache'] = $true }
 if (-not $SkipSync) {
     & (Join-Path $PSScriptRoot 'sync-core.ps1') @syncArgs
     if ($LASTEXITCODE -ne 0) { throw 'Core sync failed.' }
@@ -119,10 +121,18 @@ if (-not [IO.Path]::GetFileName($Godot).EndsWith('_console.exe', [StringComparis
     if (Test-Path -LiteralPath $consoleGodot -PathType Leaf) { $Godot = $consoleGodot }
 }
 
-# 3. Compile managed assembly first
+# 3. Restore NuGet packages (incl. M1 CommunityToolkit.HighPerformance / System.Numerics.Tensors / K4os.Compression.LZ4) and compile
 $csproj = Join-Path $shellRoot 'DealOrForceAndroid.csproj'
-$buildArgs = @('build', $csproj, '--nologo')
-if ($CoreDir) { $buildArgs += "-p:DoFCoreDir=$CoreDir" }
+$restoreArgs = @('restore', $csproj, '--nologo')
+$buildArgs = @('build', $csproj, '--no-restore', '--nologo')
+if ($CoreDir) {
+    $restoreArgs += "-p:DoFCoreDir=$CoreDir"
+    $buildArgs += "-p:DoFCoreDir=$CoreDir"
+}
+Write-Host '== restoring NuGet packages for DealOrForceAndroid.csproj ==' -ForegroundColor Cyan
+& dotnet @restoreArgs
+if ($LASTEXITCODE -ne 0) { throw "dotnet restore failed (exit $LASTEXITCODE)." }
+
 Write-Host '== compiling DealOrForceAndroid.csproj ==' -ForegroundColor Cyan
 & dotnet @buildArgs
 if ($LASTEXITCODE -ne 0) { throw "dotnet build failed (exit $LASTEXITCODE)." }

@@ -25,6 +25,9 @@ public partial class AndroidBootEntry : Control
     private const string DataZipResPath = "res://android_game_fs.zip";
     private const string DataVersionResPath = "res://android_game_fs.version";
     private const string StampFileName = ".android_pack_version";
+    private const string ManifestFileName = ".android_pack_manifest";
+
+    private readonly record struct ZipExtractItem(int EntryIndex, string FullName, string DestPath, string Signature);
 
     private MarginContainer _safeMargin;
     private Label _titleLabel;
@@ -204,12 +207,14 @@ public partial class AndroidBootEntry : Control
     private void ExtractPackWorker(string writableRoot, string gameDir, string stampPath, string expectedVersion)
     {
         var tempZip = Path.Combine(writableRoot, ".android_game_fs.tmp.zip");
+        var manifestPath = Path.Combine(gameDir, ManifestFileName);
         var totalSw = Stopwatch.StartNew();
         long stagedMs = 0;
         long totalBytes = 0;
         try
         {
             Directory.CreateDirectory(writableRoot);
+            Directory.CreateDirectory(gameDir);
             _phaseText = "First launch: staging data archive...";
 
             var stageSw = Stopwatch.StartNew();
@@ -234,23 +239,27 @@ public partial class AndroidBootEntry : Control
             }
             stagedMs = stageSw.ElapsedMilliseconds;
 
-            _phaseText = "First launch: unpacking world map & data...";
-            Directory.CreateDirectory(gameDir);
-
-            var unpackSw = Stopwatch.StartNew();
-            var createdDirs = new HashSet<string>(StringComparer.Ordinal) { Path.GetFullPath(gameDir) };
-            var copyBuffer = new byte[262144]; // Reusable 256 KB buffer (zero per-entry GC churn)
-            long lastUiTickMs = 0;
-
-            using (var archive = ZipFile.OpenRead(tempZip))
+            // Load previous incremental manifest (FullName -> Length:Crc32) so upgrades skip unchanged files!
+            var previousManifest = LoadPackManifest(manifestPath);
+            if (File.Exists(stampPath))
             {
-                var totalEntries = archive.Entries.Count;
-                _totalFiles = totalEntries;
-                var fullGameRoot = Path.GetFullPath(gameDir) + Path.DirectorySeparatorChar;
-                var count = 0;
-                foreach (var entry in archive.Entries)
+                try { File.Delete(stampPath); } catch { }
+            }
+
+            _phaseText = "Unpacking world map & data...";
+            var unpackSw = Stopwatch.StartNew();
+            var fullGameRoot = Path.GetFullPath(gameDir) + Path.DirectorySeparatorChar;
+            var createdDirs = new HashSet<string>(StringComparer.Ordinal) { Path.GetFullPath(gameDir) };
+            var newManifestLines = new List<string>(6400);
+            var toExtract = new List<ZipExtractItem>(6400);
+            var skippedFiles = 0;
+
+            using (var indexArchive = ZipFile.OpenRead(tempZip))
+            {
+                var entryCount = indexArchive.Entries.Count;
+                for (var i = 0; i < entryCount; i++)
                 {
-                    count++;
+                    var entry = indexArchive.Entries[i];
                     if (string.IsNullOrEmpty(entry.Name))
                         continue;
 
@@ -259,33 +268,60 @@ public partial class AndroidBootEntry : Control
                     if (!destPath.StartsWith(fullGameRoot, StringComparison.Ordinal))
                         continue;
 
+                    var sig = string.Create(CultureInfo.InvariantCulture, $"{entry.Length:X}:{entry.Crc32:X8}");
+                    newManifestLines.Add(entry.FullName + "\t" + sig);
+
+                    if (previousManifest.TryGetValue(entry.FullName, out var prevSig) &&
+                        string.Equals(prevSig, sig, StringComparison.Ordinal) &&
+                        File.Exists(destPath) &&
+                        new FileInfo(destPath).Length == entry.Length)
+                    {
+                        skippedFiles++;
+                        continue;
+                    }
+
                     var parent = Path.GetDirectoryName(destPath);
                     if (!string.IsNullOrEmpty(parent) && createdDirs.Add(parent))
                         Directory.CreateDirectory(parent);
 
-                    // Stream directly without ZipFileExtensions.ExtractToFile (avoids per-file 81 KB alloc + utimensat syscall).
-                    using (var entryStream = entry.Open())
-                    using (var outStream = new FileStream(destPath, FileMode.Create, System.IO.FileAccess.Write, FileShare.None, 65536))
-                    {
-                        int read;
-                        while ((read = entryStream.Read(copyBuffer, 0, copyBuffer.Length)) > 0)
-                            outStream.Write(copyBuffer, 0, read);
-                    }
-
-                    var elapsed = unpackSw.ElapsedMilliseconds;
-                    if (elapsed - lastUiTickMs >= 100 || count == totalEntries)
-                    {
-                        lastUiTickMs = elapsed;
-                        Interlocked.Exchange(ref _extractedFiles, count);
-                    }
+                    toExtract.Add(new ZipExtractItem(i, entry.FullName, destPath, sig));
                 }
-                Interlocked.Exchange(ref _extractedFiles, totalEntries);
             }
 
+            var totalWork = toExtract.Count + skippedFiles;
+            _totalFiles = Math.Max(1, totalWork);
+            Interlocked.Exchange(ref _extractedFiles, skippedFiles);
+
+            // 4-thread parallel extraction: each worker opens its own read-only FileStream + ZipArchive
+            // and extracts strictly disjoint round-robin entry indices into distinct target paths (0 locks/races).
+            var workerCount = toExtract.Count < 32
+                ? 1
+                : Math.Clamp(System.Environment.ProcessorCount, 1, 4);
+
+            if (toExtract.Count > 0)
+            {
+                if (workerCount == 1)
+                {
+                    ExtractSliceWorker(tempZip, toExtract, workerIndex: 0, workerCount: 1);
+                }
+                else
+                {
+                    var tasks = new Task[workerCount];
+                    for (var w = 0; w < workerCount; w++)
+                    {
+                        var workerId = w;
+                        tasks[w] = Task.Run(() => ExtractSliceWorker(tempZip, toExtract, workerId, workerCount));
+                    }
+                    Task.WaitAll(tasks);
+                }
+            }
+
+            Interlocked.Exchange(ref _extractedFiles, totalWork);
+            WritePackManifestAtomically(manifestPath, newManifestLines);
             File.WriteAllText(stampPath, expectedVersion);
-            GD.Print($"[android-boot] unpacked files={_totalFiles} dirs={createdDirs.Count} " +
-                     $"archive_mb={totalBytes / (1024.0 * 1024.0):0.1} staged_ms={stagedMs} " +
-                     $"unpack_ms={unpackSw.ElapsedMilliseconds} total_ms={totalSw.ElapsedMilliseconds}");
+            GD.Print($"[android-boot] workers={workerCount} extracted={toExtract.Count} skipped={skippedFiles} " +
+                     $"dirs={createdDirs.Count} archive_mb={totalBytes / (1024.0 * 1024.0):0.1} " +
+                     $"staged_ms={stagedMs} unpack_ms={unpackSw.ElapsedMilliseconds} total_ms={totalSw.ElapsedMilliseconds}");
             _phaseText = "World data ready!";
             _extractionSucceeded = true;
         }
@@ -301,6 +337,65 @@ public partial class AndroidBootEntry : Control
             try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
             _extractionDone = true;
         }
+    }
+
+    private void ExtractSliceWorker(string zipPath, List<ZipExtractItem> items, int workerIndex, int workerCount)
+    {
+        var copyBuffer = new byte[262144]; // Per-worker reusable 256 KB buffer (0 per-entry GC churn)
+        using var fs = new FileStream(zipPath, FileMode.Open, System.IO.FileAccess.Read, FileShare.Read, 131072, FileOptions.RandomAccess);
+        using var archive = new ZipArchive(fs, ZipArchiveMode.Read, leaveOpen: false);
+        var entries = archive.Entries;
+        var localCompleted = 0;
+
+        for (var i = workerIndex; i < items.Count; i += workerCount)
+        {
+            var item = items[i];
+            var entry = entries[item.EntryIndex];
+            using (var entryStream = entry.Open())
+            using (var outStream = new FileStream(item.DestPath, FileMode.Create, System.IO.FileAccess.Write, FileShare.None, 65536))
+            {
+                int read;
+                while ((read = entryStream.Read(copyBuffer, 0, copyBuffer.Length)) > 0)
+                    outStream.Write(copyBuffer, 0, read);
+            }
+
+            localCompleted++;
+            if ((localCompleted & 15) == 0)
+            {
+                Interlocked.Add(ref _extractedFiles, 16);
+                localCompleted = 0;
+            }
+        }
+
+        if (localCompleted > 0)
+            Interlocked.Add(ref _extractedFiles, localCompleted);
+    }
+
+    private static Dictionary<string, string> LoadPackManifest(string manifestPath)
+    {
+        var map = new Dictionary<string, string>(6400, StringComparer.Ordinal);
+        if (!File.Exists(manifestPath)) return map;
+        try
+        {
+            foreach (var line in File.ReadLines(manifestPath))
+            {
+                var tab = line.IndexOf('\t');
+                if (tab <= 0 || tab >= line.Length - 1) continue;
+                map[line[..tab]] = line[(tab + 1)..];
+            }
+        }
+        catch
+        {
+            map.Clear();
+        }
+        return map;
+    }
+
+    private static void WritePackManifestAtomically(string manifestPath, List<string> lines)
+    {
+        var tmp = manifestPath + ".tmp";
+        File.WriteAllLines(tmp, lines);
+        File.Move(tmp, manifestPath, overwrite: true);
     }
 
     internal static string AnchorAndroidFileSystem()
