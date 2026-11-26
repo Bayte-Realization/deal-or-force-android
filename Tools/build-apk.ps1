@@ -249,7 +249,14 @@ if (-not $Release) {
         & dotnet run --project $zipToolProj -c Release -- restore-apk $artifactPath $unalignedApk
         if ($LASTEXITCODE -ne 0) { throw "ApkZipTool restore-apk failed (exit $LASTEXITCODE)." }
 
-        $zipHelp = (& $zipalign 2>&1 | Out-String)
+        $prevZipPref = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $zipHelp = (& $zipalign 2>&1 | Out-String)
+        } finally {
+            $ErrorActionPreference = $prevZipPref
+            $global:LASTEXITCODE = 0
+        }
         $alignArgs = if ($zipHelp -match '-P <pagesize_kb>') { @('-f', '-P', '16', '4') } else { @('-f', '-p', '4') }
         $verifyAlignArgs = if ($zipHelp -match '-P <pagesize_kb>') { @('-c', '-P', '16', '4') } else { @('-c', '-p', '4') }
 
