@@ -1,6 +1,6 @@
 ; Engine configuration file.
 ; Deal or Force — Playable Android & BlueStacks Native x86_64 Client (Variant B, Wave M4)
-; Boots AndroidBoot.tscn (4-thread parallel incremental game/ unpacker) -> MainMenu.tscn -> 2024 Campaign
+; Boots AndroidBoot.tscn (bounded incremental game/ unpacker) -> MainMenu.tscn -> 2024 Campaign
 ; with AndroidCampaignOverlay as a zero-UI lifecycle bridge (touch mode bar lives inside ShellTouchModeBarView).
 
 config_version=5
@@ -8,9 +8,10 @@ config_version=5
 [application]
 
 config/name="Deal or Force"
-config/version="0.8.5.3"
+config/version="0.8.7.3"
+config/quit_on_go_back=false
 run/main_scene="res://Scenes/AndroidBoot.tscn"
-config/features=PackedStringArray("4.8", "C#", "Mobile")
+config/features=PackedStringArray("4.8", "C#", "GL Compatibility")
 boot_splash/show_image=true
 boot_splash/image="res://assets_android/android_boot_splash.png"
 boot_splash/bg_color=Color(0.09, 0.086, 0.082, 1)
@@ -31,6 +32,7 @@ window/size/viewport_height=720
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
 window/handheld/orientation=0
+window/frame_pacing/android/enable_frame_pacing=false
 
 [dotnet]
 
@@ -49,16 +51,19 @@ pointing/emulate_mouse_from_touch=true
 
 common/physics_ticks_per_second=10
 common/max_physics_steps_per_frame=1
-3d/physics_engine="Jolt Physics"
+3d/physics_engine="DUMMY"
 
 [rendering]
 
+driver/threads/thread_model=1
+anti_aliasing/quality/msaa_3d=0
 anti_aliasing/quality/msaa_3d.mobile=0
-lights_and_shadows/directional_shadow/size.mobile=256
+lights_and_shadows/directional_shadow/size.mobile=1024
 lights_and_shadows/positional_shadow/atlas_size.mobile=256
-renderer/rendering_method="mobile"
-renderer/rendering_method.mobile="mobile"
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
 rendering_device/fallback_to_opengl3=true
+rendering_device/pipeline_cache/enable=true
 shader_compiler/shader_cache/enabled=true
 shader_compiler/shader_cache/use_zstd_compression=true
 textures/canvas_textures/default_texture_filter=1

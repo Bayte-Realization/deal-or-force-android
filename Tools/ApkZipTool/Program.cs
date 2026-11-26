@@ -235,7 +235,7 @@ static class Program
                     if (m == 0) innerMediaStored++;
                     else Fail($"Inner media not STORED(0): {name} (method={m})");
                 }
-                else if (name is "cache/hydrology_v2.bin" or "cache/political_rasters_v1.bin")
+                else if (name is "cache/hydrology_v2.bin" or "cache/political_rasters_v1.bin" or "cache/world_raster_boot_v1.bin" or "cache/lakes_boot_v1.bin")
                 {
                     innerBinTotal++;
                     if (m == 0) innerBinStored++;

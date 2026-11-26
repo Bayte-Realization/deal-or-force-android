@@ -47,6 +47,7 @@ public partial class AndroidShellEntry : Control
     {
         var profile = GodotPlatformBridge.Refresh(GetViewportRect().Size.Y);
         EnsureAndroidBaseDirectory();
+        BootCrashDiagnostics.BeginSession("AndroidShell", $"form={profile.FormFactor}");
         GD.Print(GodotPlatformBridge.DescribeRuntimeSummary());
 
         BuildModePillStyles();
@@ -484,7 +485,8 @@ public partial class AndroidShellEntry : Control
             $"SafeArea: L={p.SafeArea.Left:0} T={p.SafeArea.Top:0} R={p.SafeArea.Right:0} B={p.SafeArea.Bottom:0}\n" +
             $"Guards: Steam={p.IsSteamSupported}, FileDialog={p.IsDesktopFileDialogSupported}, WorkerMods={p.IsExternalWorkerModSupported}\n" +
             $"Mobile Copy: \"{mobileExit}\" | \"{mobileObs}\"\n" +
-            $"Data Root: {writableRoot}");
+            $"Data Root: {writableRoot}\n" +
+            $"Logs: {BootCrashDiagnostics.DescribeAccessiblePathsForUi()}");
     }
 
     private void RunCoreSimulationProbe()
@@ -550,10 +552,13 @@ public partial class AndroidShellEntry : Control
 
     private void RenderSimProbeError(string context, Exception ex)
     {
-        var frames = string.IsNullOrWhiteSpace(ex.StackTrace)
+        BootCrashDiagnostics.RecordException($"AndroidShellEntry.{context}", ex, context, fatal: false);
+        var formatted = DealOrForce.Simulation.SupportReport.FormatExceptionDemystified(ex);
+        var lines = formatted.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var frames = lines.Length == 0
             ? "(no stack trace)"
-            : string.Join("\n", ex.StackTrace.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)[..Math.Min(3, ex.StackTrace.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length)]);
-        _simProbeLabel.Text = $"Status: ERROR ({context})\n{ex.GetType().Name}: {ex.Message}\n{frames}";
+            : string.Join("\n", lines[..Math.Min(4, lines.Length)]);
+        _simProbeLabel.Text = $"Status: ERROR ({context})\n{frames}\nLogs: {BootCrashDiagnostics.AccessibleLogDirectory}";
         GD.PushError($"[android-shell] {context} failed: {ex}");
     }
 

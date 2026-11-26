@@ -1,7 +1,7 @@
-# Deal or Force — Android Client (Thin-Shell / Variant B)
+# Deal or Force — Android Client (PortAlpha 0.8.7.3 · Thin-Shell)
 
-Чистый мобильный клиент **Deal or Force** на **Godot 4.8 .NET (`net10.0`)** с разделяемым чистым C#-ядром симуляции.  
-A clean, standalone **Godot 4.8 .NET (`net10.0`)** thin-shell Android client for **Deal or Force** sharing the deterministic pure-C# simulation and mobile platform core with the main desktop repository.
+Чистый мобильный клиент **Deal or Force** (**PortAlpha 0.8.7.3**, `versionCode=13`) на **Godot 4.8 .NET (`net10.0`)** с разделяемым чистым C#-ядром симуляции.  
+A clean, standalone **Godot 4.8 .NET (`net10.0`)** thin-shell Android client for **Deal or Force** (**PortAlpha 0.8.7.3**, `versionCode=13`) sharing the deterministic pure-C# simulation and mobile platform core with the main desktop repository.
 
 ---
 

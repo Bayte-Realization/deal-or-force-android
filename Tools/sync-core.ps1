@@ -63,10 +63,13 @@ $required = @(
     'Scenes\Main.tscn',
     'Scripts\DealOrForceGame.cs',
     'Scripts\MainMenuScene.cs',
+    'Scripts\MenuGlobe.cs',
+    'Scripts\GameDiagnosticLogger.cs',
     'Scripts\GamePaths.cs',
     'Scripts\Simulation\SimulationCore.cs',
     'Scripts\Simulation\StructuredData.Dependencies.props',
     'Scripts\Rules\DealOrForce.Rules.fsproj',
+    'Scripts\Platform\BootCrashDiagnostics.cs',
     'Scripts\Platform\PlatformProfile.cs',
     'Scripts\Platform\TouchTapMode.cs',
     'Scripts\Platform\TouchGestureMath.cs',
@@ -151,6 +154,184 @@ foreach ($sub in $resSubfolders) {
     }
 }
 
+# 3a. Sync missing .import files (preserving UID without stale PC cache paths), prune orphans,
+# and enforce mobile texture size limits while keeping compress/mode=0 (CPU GetImage()-safe on GLES3!).
+Write-Host '== 3a/4 applying mobile texture .import caps (compress/mode=0 preserved) ==' -ForegroundColor Cyan
+
+function Get-MobileTextureImportOverrides([string]$relAssetUnix) {
+    $ov = [ordered]@{ 'compress/mode' = '0' }
+    if ($relAssetUnix -match '^gfx/flags/[^/]+\.png$') {
+        $ov['process/size_limit'] = '256'
+        $ov['mipmaps/generate'] = 'true'
+    } elseif ($relAssetUnix -match '^gfx/loading/') {
+        $ov['process/size_limit'] = '1280'
+    } elseif ($relAssetUnix -eq 'gfx/interface/brand/menu_globe.jpg') {
+        $ov['process/size_limit'] = '2048'
+        $ov['mipmaps/generate'] = 'true'
+    } elseif ($relAssetUnix -eq 'gfx/interface/brand/menu_globe_lights.png') {
+        $ov['process/size_limit'] = '1024'
+    } elseif ($relAssetUnix -eq 'gfx/interface/brand/menu_world.png') {
+        $ov['process/size_limit'] = '1280'
+    } elseif ($relAssetUnix -match '(?:^|/)(?:studio_logo_|game_logo_|brand_logo_)[^/]+\.png$') {
+        $ov['process/size_limit'] = '1024'
+    }
+    return $ov
+}
+
+function Split-ImportSections([string]$text, [bool]$stripCachePaths) {
+    $remap = New-Object System.Collections.Generic.List[string]
+    $deps = New-Object System.Collections.Generic.List[string]
+    $params = New-Object System.Collections.Generic.List[string]
+    $section = ''
+    $skipBraceBlock = $false
+    foreach ($raw in ($text -split "`r?`n")) {
+        $line = $raw.TrimEnd("`r")
+        $trimmed = $line.Trim()
+        if ($trimmed -match '^\[(.+)\]$') {
+            $section = $Matches[1].ToLowerInvariant()
+            $skipBraceBlock = $false
+            continue
+        }
+        if ($skipBraceBlock) {
+            if ($trimmed -eq '}') { $skipBraceBlock = $false }
+            continue
+        }
+        switch ($section) {
+            'remap' {
+                if ($stripCachePaths) {
+                    if ($trimmed -like 'path=*') { continue }
+                    if ($trimmed -like 'metadata={*') {
+                        if (-not $trimmed.EndsWith('}')) { $skipBraceBlock = $true }
+                        continue
+                    }
+                }
+                $remap.Add($line)
+            }
+            'deps' {
+                if ($stripCachePaths -and $trimmed -like 'dest_files=*') { continue }
+                $deps.Add($line)
+            }
+            'params' {
+                $params.Add($line)
+            }
+        }
+    }
+    return [pscustomobject]@{
+        Remap = $remap
+        Deps = $deps
+        Params = $params
+    }
+}
+
+function Apply-ParamOverrides([System.Collections.Generic.List[string]]$paramLines, [System.Collections.Specialized.IOrderedDictionary]$overrides) {
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    $out = New-Object System.Collections.Generic.List[string] ($paramLines.Count + $overrides.Count)
+    foreach ($line in $paramLines) {
+        $eq = $line.IndexOf('=')
+        if ($eq -gt 0) {
+            $k = $line.Substring(0, $eq).Trim()
+            if ($overrides.Contains($k)) {
+                [void]$seen.Add($k)
+                $out.Add("$k=$($overrides[$k])")
+                continue
+            }
+        }
+        $out.Add($line)
+    }
+    foreach ($k in $overrides.Keys) {
+        if (-not $seen.Contains($k)) {
+            $out.Add("$k=$($overrides[$k])")
+        }
+    }
+    return $out
+}
+
+function Format-ImportFile($sections) {
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("[remap]`n`n")
+    foreach ($l in $sections.Remap) {
+        if ($l.Length -gt 0) { [void]$sb.Append($l).Append("`n") }
+    }
+    [void]$sb.Append("`n[deps]`n`n")
+    foreach ($l in $sections.Deps) {
+        if ($l.Length -gt 0) { [void]$sb.Append($l).Append("`n") }
+    }
+    [void]$sb.Append("`n[params]`n`n")
+    foreach ($l in $sections.Params) {
+        if ($l.Length -gt 0) { [void]$sb.Append($l).Append("`n") }
+    }
+    return $sb.ToString()
+}
+
+$androidGameDir = Join-Path $shellRoot 'game'
+$coreGameRoot = Join-Path $resolvedCore 'game'
+$utf8NoBom = [Text.UTF8Encoding]::new($false)
+$prunedImports = 0
+$copiedImports = 0
+$updatedImports = 0
+$inspectedImports = 0
+
+if (Test-Path -LiteralPath $androidGameDir) {
+    foreach ($imp in (Get-ChildItem -LiteralPath $androidGameDir -Recurse -Filter '*.import' -File)) {
+        $assetPath = $imp.FullName.Substring(0, $imp.FullName.Length - 7)
+        if (-not (Test-Path -LiteralPath $assetPath)) {
+            Remove-Item -LiteralPath $imp.FullName -Force
+            $prunedImports++
+        }
+    }
+}
+
+foreach ($sub in $resSubfolders) {
+    $srcSub = Join-Path $coreGameRoot $sub
+    $dstSub = Join-Path $androidGameDir $sub
+    if (-not (Test-Path -LiteralPath $srcSub) -or -not (Test-Path -LiteralPath $dstSub)) { continue }
+    foreach ($coreImp in (Get-ChildItem -LiteralPath $srcSub -Recurse -Filter '*.import' -File)) {
+        $relImp = $coreImp.FullName.Substring($coreGameRoot.Length + 1)
+        $dstImp = Join-Path $androidGameDir $relImp
+        $dstAsset = $dstImp.Substring(0, $dstImp.Length - 7)
+        if (-not (Test-Path -LiteralPath $dstAsset)) { continue }
+
+        $coreText = [IO.File]::ReadAllText($coreImp.FullName)
+        $isNew = -not (Test-Path -LiteralPath $dstImp)
+        if ($isNew) {
+            $sections = Split-ImportSections $coreText $true
+        } else {
+            $androidText = [IO.File]::ReadAllText($dstImp)
+            $androidSections = Split-ImportSections $androidText $false
+            $coreSections = Split-ImportSections $coreText $false
+            $sections = [pscustomobject]@{
+                Remap = $androidSections.Remap
+                Deps = $androidSections.Deps
+                Params = if ($coreSections.Params.Count -gt 0) { $coreSections.Params } else { $androidSections.Params }
+            }
+        }
+
+        $isTexture = $false
+        foreach ($r in $sections.Remap) {
+            if ($r.Trim() -eq 'importer="texture"') { $isTexture = $true; break }
+        }
+        if ($isTexture) {
+            $relAssetUnix = $relImp.Substring(0, $relImp.Length - 7).Replace('\', '/').ToLowerInvariant()
+            $overrides = Get-MobileTextureImportOverrides $relAssetUnix
+            $sections.Params = Apply-ParamOverrides $sections.Params $overrides
+        }
+
+        $inspectedImports++
+        $formatted = Format-ImportFile $sections
+        if ($isNew) {
+            [IO.File]::WriteAllText($dstImp, $formatted, $utf8NoBom)
+            $copiedImports++
+        } else {
+            $existingNorm = [IO.File]::ReadAllText($dstImp).Replace("`r`n", "`n")
+            if ($existingNorm -ne $formatted) {
+                [IO.File]::WriteAllText($dstImp, $formatted, $utf8NoBom)
+                $updatedImports++
+            }
+        }
+    }
+}
+Write-Host ("  .import check: inspected={0} copied={1} updated={2} pruned={3}" -f $inspectedImports, $copiedImports, $updatedImports, $prunedImports) -ForegroundColor DarkGray
+
 # 4. Clean stale v1 cache and optionally pre-bake all binary caches + sprite_index_v1.json
 $cacheDir = Join-Path $shellRoot 'cache'
 $staleV1Cache = Join-Path $cacheDir 'map_boot_v1.bin'
@@ -162,10 +343,11 @@ $prebakedMapCache = Join-Path $cacheDir 'map_boot_v2.bin'
 $prebakedHydroCache = Join-Path $cacheDir 'hydrology_v2.bin'
 $prebakedPolCache = Join-Path $cacheDir 'political_rasters_v1.bin'
 $prebakedLakeCache = Join-Path $cacheDir 'lakes_boot_v1.bin'
+$prebakedBootRasterCache = Join-Path $cacheDir 'world_raster_boot_v1.bin'
 $prebakedSpriteIndex = Join-Path $cacheDir 'sprite_index_v1.json'
 
 if ($PrebakeMapCache) {
-    Write-Host '== 3b/4 pre-baking cache/map_boot_v2.bin (w/ TerrainSurfaceSlots) + hydrology_v2 + political_rasters_v1 + lakes_boot_v1 + sprite_index_v1 ==' -ForegroundColor Cyan
+    Write-Host '== 3b/4 pre-baking cache/world_raster_boot_v1 + map_boot_v2 (w/ TerrainSurfaceSlots) + hydrology_v2 + political_rasters_v1 + lakes_boot_v1 + sprite_index_v1 ==' -ForegroundColor Cyan
     $coreBin = Join-Path $resolvedCore '.godot\mono\temp\bin\Debug'
     if (-not (Test-Path -LiteralPath (Join-Path $coreBin 'DealOrForce.dll'))) {
         throw "Cannot pre-bake v2/v1 caches: missing '$coreBin\DealOrForce.dll'. Build DealOrForce.csproj in core first."
@@ -219,12 +401,51 @@ var sw = Stopwatch.StartNew();
 MapRasterCatalog.ResetCatalog();
 TerrainCatalog.ResetCatalog();
 HydrologyCatalog.ResetCatalog();
-_ = Campaign.CreateBootstrap(20260830);
-var states = WorldMapSource.States;
-var control = WorldMapSource.Control;
+TerritorialTopology.ResetCatalog();
+
+var gpType = typeof(GlobePresentation);
+var asm = gpType.Assembly;
+var flags = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
 var w = WorldMapSource.Width;
 var h = WorldMapSource.Height;
+var bootRasterPath = Path.Combine(cacheDir, MapBootCache.BootRasterFileName);
+var topoType = typeof(TerritorialTopology);
+var prebakeArgs = new object[] { cacheDir, null };
+var prebakeMethod = topoType.GetMethod("TryPrebakeBootRasters", flags)
+    ?? throw new MissingMethodException("TerritorialTopology.TryPrebakeBootRasters");
+if (!(bool)(prebakeMethod.Invoke(null, prebakeArgs) ?? false))
+    throw new InvalidOperationException("TerritorialTopology.TryPrebakeBootRasters failed: " + prebakeArgs[1]);
+
+var keyArgs = new object[] { w, h, 0UL, 0UL };
+(topoType.GetMethod("ComputeBootRasterKeys", flags)
+    ?? throw new MissingMethodException("TerritorialTopology.ComputeBootRasterKeys")).Invoke(null, keyArgs);
+var contentKey = (ulong)keyArgs[2];
+var sourcePngKey = (ulong)keyArgs[3];
+
+var bootLakesArgs = new object[] { bootRasterPath, contentKey, sourcePngKey, w, h, null, 0UL, 0UL };
+var bootLakesMethod = Array.Find(
+    typeof(MapBootCache).GetMethods(flags),
+    m => m.Name == "TryReadBootLakesFile" && m.GetParameters().Length == 8)
+    ?? throw new MissingMethodException("MapBootCache.TryReadBootLakesFile(8)");
+if (!(bool)(bootLakesMethod.Invoke(null, bootLakesArgs) ?? false))
+    throw new InvalidOperationException("world_raster_boot_v1.bin header/lake verification failed!");
+var bootFp = (ulong)bootLakesArgs[6];
+
+var layerMethod = typeof(MapBootCache).GetMethod("TryReadBootRasterLayerFile", flags)
+    ?? throw new MissingMethodException("MapBootCache.TryReadBootRasterLayerFile");
+var statesLayerArgs = new object[] { bootRasterPath, contentKey, sourcePngKey, w, h, false, null, null };
+if (!(bool)(layerMethod.Invoke(null, statesLayerArgs) ?? false))
+    throw new InvalidOperationException("world_raster_boot_v1.bin states layer verification failed!");
+var controlLayerArgs = new object[] { bootRasterPath, contentKey, sourcePngKey, w, h, true, null, null };
+if (!(bool)(layerMethod.Invoke(null, controlLayerArgs) ?? false))
+    throw new InvalidOperationException("world_raster_boot_v1.bin control layer verification failed!");
+
+var states = (ushort[])statesLayerArgs[6];
+var control = (ushort[])controlLayerArgs[6];
 var fp = MapRasterCatalog.RegionFingerprint(states);
+if (fp != bootFp)
+    throw new InvalidOperationException("world_raster_boot_v1.bin fingerprint mismatch: " + bootFp + " != " + fp);
+_ = Campaign.CreateBootstrap(20260830);
 
 if (!MapRasterCatalog.TryBuildProvinceTopology(states, control, w, h, out var provinces, out var provSrc))
     throw new InvalidOperationException("TryBuildProvinceTopology failed: " + provSrc);
@@ -237,9 +458,6 @@ if (provinces.TerrainSurfaceSlots is null || provinces.TerrainSurfaceSlots.Lengt
 var hydrology = HydrologyCatalog.BuildRaster(w, h);
 provinces.AttachHydrology(hydrology);
 
-var gpType = typeof(GlobePresentation);
-var asm = gpType.Assembly;
-var flags = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
 var tllType = asm.GetType("DealOrForce.TerritoryLabelLayout", throwOnError: true);
 var rllType = asm.GetType("DealOrForce.RiverLabelLayout", throwOnError: true);
 var countryAnchorsObj = InvokeWithDefaults(tllType.GetMethod("BuildTerritoryLabelAnchors", flags), control, w, h);
@@ -409,7 +627,8 @@ var mapBytes = new FileInfo(Path.Combine(cacheDir, MapBootCache.FileName)).Lengt
 var hydroBytes = new FileInfo(Path.Combine(cacheDir, MapBootCache.HydrologyFileName)).Length;
 var polBytes = new FileInfo(Path.Combine(cacheDir, MapBootCache.PoliticalRasterFileName)).Length;
 var lakeBytes = new FileInfo(lakeFile).Length;
-Console.WriteLine("PREBAKE_M5_OK map_boot_v2=" + mapBytes + " B (terrainSlots=true) hydrology_v2=" + hydroBytes +
+var bootRasterBytes = new FileInfo(bootRasterPath).Length;
+Console.WriteLine("PREBAKE_M5_OK world_raster_boot_v1=" + bootRasterBytes + " B map_boot_v2=" + mapBytes + " B (terrainSlots=true) hydrology_v2=" + hydroBytes +
     " B political_rasters_v1=" + polBytes + " B lakes_boot_v1=" + lakeBytes +
     " B sprite_index_v1=" + spriteIndexBytes + " B (sprites=" + spriteIndexCount + " shaders=" + spriteShaderCount +
     ") fp=" + fp + " scale=" + politicalScale +
@@ -476,12 +695,14 @@ $hasMapCache = Test-Path -LiteralPath $prebakedMapCache
 $hasHydroCache = Test-Path -LiteralPath $prebakedHydroCache
 $hasPolCache = Test-Path -LiteralPath $prebakedPolCache
 $hasLakeCache = Test-Path -LiteralPath $prebakedLakeCache
+$hasBootRasterCache = Test-Path -LiteralPath $prebakedBootRasterCache
 $mapCacheBytes = if ($hasMapCache) { (Get-Item -LiteralPath $prebakedMapCache).Length } else { 0 }
 $hydroCacheBytes = if ($hasHydroCache) { (Get-Item -LiteralPath $prebakedHydroCache).Length } else { 0 }
 $polCacheBytes = if ($hasPolCache) { (Get-Item -LiteralPath $prebakedPolCache).Length } else { 0 }
 $lakeCacheBytes = if ($hasLakeCache) { (Get-Item -LiteralPath $prebakedLakeCache).Length } else { 0 }
+$bootRasterCacheBytes = if ($hasBootRasterCache) { (Get-Item -LiteralPath $prebakedBootRasterCache).Length } else { 0 }
 $spriteCacheBytes = if ($hasSpriteIndex) { (Get-Item -LiteralPath $prebakedSpriteIndex).Length } else { 0 }
-$stamp = "$gameVersion-$coreCommit-$($packFiles.Count)-$totalBytes-v9-mb$mapCacheBytes-hy$hydroCacheBytes-pr$polCacheBytes-lk$lakeCacheBytes-sp$spriteCacheBytes-music$([int](-not $ExcludeMusic))"
+$stamp = "$gameVersion-$coreCommit-$($packFiles.Count)-$totalBytes-v11-mb$mapCacheBytes-hy$hydroCacheBytes-pr$polCacheBytes-lk$lakeCacheBytes-wr$bootRasterCacheBytes-sp$spriteCacheBytes-music$([int](-not $ExcludeMusic))"
 $existingStamp = if (Test-Path -LiteralPath $verPath) { (Get-Content -LiteralPath $verPath -Raw).Trim() } else { '' }
 
 if (-not $ForceRepackZip -and (Test-Path -LiteralPath $zipPath) -and ($existingStamp -eq $stamp)) {
@@ -499,7 +720,8 @@ if (-not $ForceRepackZip -and (Test-Path -LiteralPath $zipPath) -and ($existingS
     if ($hasMapCache) { $manifestLines.Add("D`tcache/map_boot_v2.bin`t$prebakedMapCache") }
     if ($hasHydroCache) { $manifestLines.Add("S`tcache/hydrology_v2.bin`t$prebakedHydroCache") }
     if ($hasPolCache) { $manifestLines.Add("S`tcache/political_rasters_v1.bin`t$prebakedPolCache") }
-    if ($hasLakeCache) { $manifestLines.Add("D`tcache/lakes_boot_v1.bin`t$prebakedLakeCache") }
+    if ($hasLakeCache) { $manifestLines.Add("S`tcache/lakes_boot_v1.bin`t$prebakedLakeCache") }
+    if ($hasBootRasterCache) { $manifestLines.Add("S`tcache/world_raster_boot_v1.bin`t$prebakedBootRasterCache") }
     if ($hasSpriteIndex) { $manifestLines.Add("D`tcache/sprite_index_v1.json`t$prebakedSpriteIndex") }
 
     $tmpManifest = Join-Path $env:TEMP ('dof_fs_manifest_' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.tsv')

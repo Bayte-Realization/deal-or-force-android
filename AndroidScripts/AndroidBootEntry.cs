@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -49,9 +50,14 @@ public partial class AndroidBootEntry : Control
     {
         WarmThreadPool();
         ApplyMobileViewportAndFpsGuards();
-        var profile = GodotPlatformBridge.Refresh(GetViewportRect().Size.Y);
         AnchorAndroidFileSystem();
+        var profile = GodotPlatformBridge.Refresh(GetViewportRect().Size.Y);
+        BootCrashDiagnostics.BeginSession("AndroidBoot",
+            $"form={profile.FormFactor} tier={profile.GraphicsQualityTier}");
         GD.Print(GodotPlatformBridge.DescribeRuntimeSummary());
+        GD.Print($"[android-boot] logs={BootCrashDiagnostics.DescribeAccessiblePathsForUi()}");
+        AndroidCampaignOverlay.LogBootStage("boot_entry_ready",
+            $"form={profile.FormFactor} tier={profile.GraphicsQualityTier}");
 
         BuildBootUi(profile);
         ApplySafeArea();
@@ -145,48 +151,156 @@ public partial class AndroidBootEntry : Control
 
     private void LaunchMainMenu()
     {
-        if (!ResourceLoader.Exists(MainMenuScenePath))
-        {
-            _transitioning = false;
-            _extractionSucceeded = false;
-            _extractionError = $"Missing {MainMenuScenePath}; run Tools/sync-core.ps1 before export.";
-            if (_detailLabel is not null) _detailLabel.Text = _extractionError;
-            if (_retryButton is not null) _retryButton.Visible = true;
-            return;
-        }
         try
         {
-            // Prime audio buses & catalogs after user://game/ is ready so MainMenu & Campaign
-            // immediately play music and SFX at configured non-zero volumes on Android.
-            if (AudioServer.BusCount > 0)
+            if (!ResourceLoader.Exists(MainMenuScenePath))
             {
-                AudioServer.SetBusMute(0, false);
-                AudioServer.SetBusVolumeDb(0, 0f);
+                _transitioning = false;
+                _extractionSucceeded = false;
+                _extractionError = $"Missing {MainMenuScenePath}; run Tools/sync-core.ps1 before export.";
+                GD.PrintErr($"[android-boot] {_extractionError}");
+                AppendFatalLog(_extractionError);
+                if (_statusLabel is not null) _statusLabel.Text = "Launch failed";
+                if (_detailLabel is not null) _detailLabel.Text = _extractionError;
+                if (_retryButton is not null) _retryButton.Visible = true;
+                return;
             }
-            DealOrForce.Simulation.SettingsCatalog.ResetCatalog();
-            var masterVol = DealOrForce.Simulation.SettingsCatalog.Number("volume_master");
-            var musicVol = DealOrForce.Simulation.SettingsCatalog.Number("volume_music");
-            var sfxVol = DealOrForce.Simulation.SettingsCatalog.Number("volume_effects");
-            DealOrForce.Simulation.SoundCatalog.Load();
-            DealOrForce.Simulation.MusicCatalog.Load();
-            GD.Print($"[android-audio] music_tracks={DealOrForce.Simulation.MusicCatalog.Count} " +
-                     $"sound_cues={DealOrForce.Simulation.SoundCatalog.Count} " +
-                     $"vol=({masterVol:0.00},{musicVol:0.00},{sfxVol:0.00}) " +
-                     $"bus_count={AudioServer.BusCount} master_mute={(AudioServer.BusCount > 0 && AudioServer.IsBusMute(0))}");
+            try
+            {
+                // Unmute bus 0 safely on the main thread after worker catalog priming completed.
+                int busCount;
+                bool masterMute;
+                AudioServer.Lock();
+                try
+                {
+                    busCount = AudioServer.BusCount;
+                    if (busCount > 0)
+                    {
+                        AudioServer.SetBusMute(0, false);
+                        AudioServer.SetBusVolumeDb(0, 0f);
+                    }
+                    masterMute = busCount > 0 && AudioServer.IsBusMute(0);
+                }
+                finally
+                {
+                    AudioServer.Unlock();
+                }
+                var masterVol = DealOrForce.Simulation.SettingsCatalog.Number("volume_master");
+                var musicVol = DealOrForce.Simulation.SettingsCatalog.Number("volume_music");
+                var sfxVol = DealOrForce.Simulation.SettingsCatalog.Number("volume_effects");
+                GD.Print($"[android-audio] music_tracks={DealOrForce.Simulation.MusicCatalog.Count} " +
+                         $"sound_cues={DealOrForce.Simulation.SoundCatalog.Count} " +
+                         $"vol=({masterVol:0.00},{musicVol:0.00},{sfxVol:0.00}) " +
+                         $"bus_count={busCount} master_mute={masterMute}");
+            }
+            catch (Exception ex)
+            {
+                GD.PushWarning($"[android-audio] Audio catalog prime warning: {ex.Message}");
+            }
+            if (!IsInstanceValid(this) || !IsInsideTree()) return;
+            AndroidCampaignOverlay.LogBootStage("launch_main_menu", MainMenuScenePath);
+            var err = GetTree().ChangeSceneToFile(MainMenuScenePath);
+            if (err != Error.Ok)
+            {
+                _transitioning = false;
+                _extractionSucceeded = false;
+                _extractionError = $"ChangeSceneToFile({MainMenuScenePath}) returned {err}.";
+                GD.PrintErr($"[android-boot] {_extractionError}");
+                AppendFatalLog(_extractionError);
+                if (_statusLabel is not null) _statusLabel.Text = "Launch failed";
+                if (_detailLabel is not null) _detailLabel.Text = $"{_extractionError}\nLogs: {BootCrashDiagnostics.AccessibleLogDirectory}";
+                if (_retryButton is not null) _retryButton.Visible = true;
+            }
         }
         catch (Exception ex)
         {
-            GD.PushWarning($"[android-audio] Audio catalog prime warning: {ex.Message}");
-        }
-        var err = GetTree().ChangeSceneToFile(MainMenuScenePath);
-        if (err != Error.Ok)
-        {
             _transitioning = false;
             _extractionSucceeded = false;
-            _extractionError = $"ChangeSceneToFile({MainMenuScenePath}) returned {err}.";
-            if (_detailLabel is not null) _detailLabel.Text = _extractionError;
+            _extractionError = $"MainMenu launch failed: {ex.GetType().Name}: {ex.Message}";
+            GD.PrintErr($"[android-boot] MainMenu launch failed: {ex}");
+            BootCrashDiagnostics.RecordException("AndroidBootEntry.LaunchMainMenu", ex, MainMenuScenePath, fatal: false);
+            if (_statusLabel is not null) _statusLabel.Text = "Launch failed";
+            if (_detailLabel is not null) _detailLabel.Text = $"{_extractionError}\nLogs: {BootCrashDiagnostics.AccessibleLogDirectory}";
             if (_retryButton is not null) _retryButton.Visible = true;
         }
+    }
+
+    private static void PrimeCatalogsOnWorker()
+    {
+        try
+        {
+            BootCrashDiagnostics.Step("prime_catalogs_start");
+            DealOrForce.Simulation.SettingsCatalog.ResetCatalog();
+            DealOrForce.Simulation.MusicCatalog.Load(force: false, notify: false);
+            DealOrForce.Simulation.SoundCatalog.Load(force: false, notify: false);
+            BootCrashDiagnostics.Step("prime_catalogs_done");
+        }
+        catch (Exception ex)
+        {
+            GD.PushWarning($"[android-audio] Worker catalog prime warning: {ex.Message}");
+            BootCrashDiagnostics.RecordException("AndroidBootEntry.PrimeCatalogs", ex, "audio catalog prime warning", fatal: false);
+        }
+    }
+
+    private static void RunInterStageGc(string stage)
+    {
+        try
+        {
+            var beforeMb = GC.GetTotalMemory(false) / (1024.0 * 1024.0);
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
+            GC.WaitForPendingFinalizers();
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
+            var afterMb = GC.GetTotalMemory(false) / (1024.0 * 1024.0);
+            BootCrashDiagnostics.Step($"gc_{stage}", $"before={beforeMb:0.1}MB after={afterMb:0.1}MB");
+        }
+        catch
+        {
+        }
+    }
+
+    private static long TryGetPhysicalMemoryMb()
+    {
+        try
+        {
+            var mem = OS.GetMemoryInfo();
+            if (mem.TryGetValue("physical", out var physical) && physical.AsInt64() > 0)
+                return physical.AsInt64() / (1024L * 1024L);
+        }
+        catch
+        {
+        }
+        if (OperatingSystem.IsAndroid() || OperatingSystem.IsLinux())
+        {
+            try
+            {
+                if (File.Exists("/proc/meminfo"))
+                {
+                    foreach (var line in File.ReadLines("/proc/meminfo"))
+                    {
+                        if (!line.StartsWith("MemTotal:", StringComparison.Ordinal)) continue;
+                        long kb = 0;
+                        var inDigits = false;
+                        for (var i = 0; i < line.Length; i++)
+                        {
+                            var ch = line[i];
+                            if (ch is >= '0' and <= '9') { inDigits = true; kb = kb * 10 + (ch - '0'); }
+                            else if (inDigits) break;
+                        }
+                        if (kb > 0) return kb / 1024L;
+                        break;
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+        return 0L;
+    }
+
+    private static void AppendFatalLog(string detail)
+    {
+        BootCrashDiagnostics.RecordTextCrash("AndroidBootEntry", detail, fatal: true);
     }
 
     private void StartBootstrap()
@@ -199,24 +313,38 @@ public partial class AndroidBootEntry : Control
         if (_retryButton is not null) _retryButton.Visible = false;
 
         var writableRoot = AnchorAndroidFileSystem();
+        AndroidCampaignOverlay.EnsureCrashLogPath();
         var gameDir = Path.Combine(writableRoot, "game");
         var stampPath = Path.Combine(gameDir, StampFileName);
         var expectedVersion = Godot.FileAccess.FileExists(DataVersionResPath)
             ? Godot.FileAccess.GetFileAsString(DataVersionResPath).Trim()
             : "dev";
+        AndroidCampaignOverlay.LogBootStage("bootstrap_start", $"expected={expectedVersion}");
 
         // Fast path (< 5 ms): already extracted for this build version!
         var fastSw = Stopwatch.StartNew();
-        if (File.Exists(stampPath) &&
+        if (TryReadStamp(stampPath) is { } existingStamp &&
             File.Exists(Path.Combine(gameDir, "map_data", "definition.csv")) &&
             File.Exists(Path.Combine(gameDir, "map_data", "provinces.png")) &&
             File.Exists(Path.Combine(gameDir, "map_data", "compiled.json")) &&
-            string.Equals(File.ReadAllText(stampPath).Trim(), expectedVersion, StringComparison.Ordinal))
+            string.Equals(existingStamp, expectedVersion, StringComparison.Ordinal))
         {
             LogBootCachePresence(gameDir, fastSkip: true, fastSw.ElapsedMilliseconds);
+            AndroidCampaignOverlay.LogBootStage("bootstrap_fast_skip", $"ms={fastSw.ElapsedMilliseconds}");
             _phaseText = "Game data ready. Starting...";
-            _extractionSucceeded = true;
-            _extractionDone = true;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    PrimeCatalogsOnWorker();
+                    RunInterStageGc("fast_skip");
+                }
+                finally
+                {
+                    _extractionSucceeded = true;
+                    _extractionDone = true;
+                }
+            });
             return;
         }
 
@@ -225,25 +353,45 @@ public partial class AndroidBootEntry : Control
             // Desktop editor/dev fallback if running straight out of a tree with game/ already on disk
             if (Directory.Exists(gameDir) && File.Exists(Path.Combine(gameDir, "map_data", "definition.csv")))
             {
+                AndroidCampaignOverlay.LogBootStage("bootstrap_local_fallback", gameDir);
                 _phaseText = "Using local game/ data...";
-                _extractionSucceeded = true;
-                _extractionDone = true;
+                _ = Task.Run(() =>
+                {
+                    try
+                    {
+                        PrimeCatalogsOnWorker();
+                        RunInterStageGc("local_fallback");
+                    }
+                    finally
+                    {
+                        _extractionSucceeded = true;
+                        _extractionDone = true;
+                    }
+                });
                 return;
             }
             _phaseText = "Android game data archive not found";
             _extractionError = $"Missing {DataZipResPath}. Run Tools/sync-core.ps1 before building the APK.";
+            AppendFatalLog(_extractionError);
             _extractionSucceeded = false;
             _extractionDone = true;
             return;
         }
 
-        // Stream res://android_game_fs.zip to a temp file in user:// on the main thread?
-        // Godot FileAccess is thread-safe for reading distinct files; stream in 1 MB chunks on a worker task.
+        // Stream res://android_game_fs.zip to a temp file in user:// on a worker task.
+        var physicalMemoryMb = TryGetPhysicalMemoryMb();
+        AndroidCampaignOverlay.LogBootStage("bootstrap_extract_start", $"target={gameDir} phys_mb={physicalMemoryMb}");
         _phaseText = "First launch: preparing world data...";
-        Task.Run(() => ExtractPackWorker(writableRoot, gameDir, stampPath, expectedVersion));
+        _ = Task.Run(() => ExtractPackWorker(writableRoot, gameDir, stampPath, expectedVersion, physicalMemoryMb));
     }
 
-    private void ExtractPackWorker(string writableRoot, string gameDir, string stampPath, string expectedVersion)
+    private static string TryReadStamp(string stampPath)
+    {
+        try { return File.Exists(stampPath) ? File.ReadAllText(stampPath).Trim() : null; }
+        catch { return null; }
+    }
+
+    private void ExtractPackWorker(string writableRoot, string gameDir, string stampPath, string expectedVersion, long physicalMemoryMb)
     {
         var tempZip = Path.Combine(writableRoot, ".android_game_fs.tmp.zip");
         var manifestPath = Path.Combine(gameDir, ManifestFileName);
@@ -263,10 +411,12 @@ public partial class AndroidBootEntry : Control
                     throw new IOException($"Godot.FileAccess.Open({DataZipResPath}) failed: {Godot.FileAccess.GetOpenError()}");
 
                 totalBytes = (long)src.GetLength();
-                // 4 MB bulk chunks reduce Godot/JNI boundary crossings 4x while staying low-RAM on 4 GB phones.
-                const int chunkSize = 4 * 1024 * 1024;
+                // Keep every Godot.FileAccess.GetBuffer allocation strictly below Mono SGen's 8,000-byte
+                // small-object threshold so staging stays in the 4 MB Nursery with zero LOS fragmentation.
+                const int chunkSize = 7168;
                 long copied = 0;
-                using var dst = new FileStream(tempZip, FileMode.Create, System.IO.FileAccess.Write, FileShare.None, 1024 * 1024);
+                // Keep staging FileStream buffer at 4096 bytes (< 8 KB Mono SGen LOS threshold).
+                using var dst = new FileStream(tempZip, FileMode.Create, System.IO.FileAccess.Write, FileShare.None, 4096);
                 while (copied < totalBytes)
                 {
                     var toRead = (int)Math.Min(chunkSize, totalBytes - copied);
@@ -275,6 +425,8 @@ public partial class AndroidBootEntry : Control
                     dst.Write(buffer, 0, buffer.Length);
                     copied += buffer.Length;
                 }
+                if (copied < totalBytes)
+                    throw new IOException($"Truncated {DataZipResPath}: copied {copied} of {totalBytes} bytes.");
             }
             stagedMs = stageSw.ElapsedMilliseconds;
 
@@ -331,11 +483,15 @@ public partial class AndroidBootEntry : Control
             _totalFiles = Math.Max(1, totalWork);
             Interlocked.Exchange(ref _extractedFiles, skippedFiles);
 
-            // 4-thread parallel extraction: each worker opens its own read-only FileStream + ZipArchive
-            // and extracts strictly disjoint round-robin entry indices into distinct target paths (0 locks/races).
+            // Bounded parallel extraction: cap to 2 streams on <= 8.5 GB devices (e.g. Galaxy S21)
+            // so concurrent ZipArchive deflate states + FileStreams stay well inside mobile RAM budgets.
+            var maxStreams = (physicalMemoryMb > 0 && physicalMemoryMb <= 8500) ||
+                             (physicalMemoryMb <= 0 && BootCrashDiagnostics.IsAndroidRuntime)
+                ? 2
+                : 4;
             var workerCount = toExtract.Count < 32
                 ? 1
-                : Math.Clamp(System.Environment.ProcessorCount, 1, 4);
+                : Math.Clamp(System.Environment.ProcessorCount, 1, maxStreams);
 
             if (toExtract.Count > 0)
             {
@@ -358,18 +514,34 @@ public partial class AndroidBootEntry : Control
             Interlocked.Exchange(ref _extractedFiles, totalWork);
             WritePackManifestAtomically(manifestPath, newManifestLines);
             File.WriteAllText(stampPath, expectedVersion);
-            GD.Print($"[android-boot] workers={workerCount} extracted={toExtract.Count} skipped={skippedFiles} " +
-                     $"dirs={createdDirs.Count} archive_mb={totalBytes / (1024.0 * 1024.0):0.1} " +
+            var extractedCount = toExtract.Count;
+            var dirCount = createdDirs.Count;
+            toExtract.Clear();
+            toExtract.TrimExcess();
+            newManifestLines.Clear();
+            newManifestLines.TrimExcess();
+            createdDirs.Clear();
+            previousManifest.Clear();
+            try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
+
+            GD.Print($"[android-boot] workers={workerCount} extracted={extractedCount} skipped={skippedFiles} " +
+                     $"dirs={dirCount} archive_mb={totalBytes / (1024.0 * 1024.0):0.1} " +
                      $"staged_ms={stagedMs} unpack_ms={unpackSw.ElapsedMilliseconds} total_ms={totalSw.ElapsedMilliseconds}");
             LogBootCachePresence(gameDir, fastSkip: false, totalSw.ElapsedMilliseconds);
+            RunInterStageGc("post_extract");
+            PrimeCatalogsOnWorker();
+            RunInterStageGc("post_catalogs");
+            AndroidCampaignOverlay.LogBootStage("extract_complete",
+                $"workers={workerCount} extracted={extractedCount} skipped={skippedFiles} ms={totalSw.ElapsedMilliseconds}");
             _phaseText = "World data ready!";
             _extractionSucceeded = true;
         }
         catch (Exception ex)
         {
             _phaseText = "First-boot extraction failed";
-            _extractionError = $"{ex.GetType().Name}: {ex.Message}";
+            _extractionError = $"{ex.GetType().Name}: {ex.Message}\nLogs: {BootCrashDiagnostics.AccessibleLogDirectory}";
             GD.PushError($"[android-boot] Data extraction failed: {ex}");
+            BootCrashDiagnostics.RecordException("AndroidBootEntry.ExtractPackWorker", ex, $"gameDir={gameDir}", fatal: true);
             _extractionSucceeded = false;
         }
         finally
@@ -381,34 +553,43 @@ public partial class AndroidBootEntry : Control
 
     private void ExtractSliceWorker(string zipPath, List<ZipExtractItem> items, int workerIndex, int workerCount)
     {
-        var copyBuffer = new byte[65536]; // Per-worker reusable 64 KB buffer (256 KB total across 4 workers, 0 per-entry GC churn)
-        using var fs = new FileStream(zipPath, FileMode.Open, System.IO.FileAccess.Read, FileShare.Read, 131072, FileOptions.RandomAccess);
-        using var archive = new ZipArchive(fs, ZipArchiveMode.Read, leaveOpen: false);
-        var entries = archive.Entries;
-        var localCompleted = 0;
-
-        for (var i = workerIndex; i < items.Count; i += workerCount)
+        const int streamBufferSize = 4096; // Keep FileStream buffers below Mono SGen 8 KB LOS threshold across 6,000+ files.
+        const int copyChunkSize = 32768;
+        var copyBuffer = ArrayPool<byte>.Shared.Rent(copyChunkSize);
+        try
         {
-            var item = items[i];
-            var entry = entries[item.EntryIndex];
-            using (var entryStream = entry.Open())
-            using (var outStream = new FileStream(item.DestPath, FileMode.Create, System.IO.FileAccess.Write, FileShare.None, 65536))
+            using var fs = new FileStream(zipPath, FileMode.Open, System.IO.FileAccess.Read, FileShare.Read, streamBufferSize, FileOptions.RandomAccess);
+            using var archive = new ZipArchive(fs, ZipArchiveMode.Read, leaveOpen: false);
+            var entries = archive.Entries;
+            var localCompleted = 0;
+
+            for (var i = workerIndex; i < items.Count; i += workerCount)
             {
-                int read;
-                while ((read = entryStream.Read(copyBuffer, 0, copyBuffer.Length)) > 0)
-                    outStream.Write(copyBuffer, 0, read);
+                var item = items[i];
+                var entry = entries[item.EntryIndex];
+                using (var entryStream = entry.Open())
+                using (var outStream = new FileStream(item.DestPath, FileMode.Create, System.IO.FileAccess.Write, FileShare.None, streamBufferSize))
+                {
+                    int read;
+                    while ((read = entryStream.Read(copyBuffer, 0, copyChunkSize)) > 0)
+                        outStream.Write(copyBuffer, 0, read);
+                }
+
+                localCompleted++;
+                if ((localCompleted & 15) == 0)
+                {
+                    Interlocked.Add(ref _extractedFiles, 16);
+                    localCompleted = 0;
+                }
             }
 
-            localCompleted++;
-            if ((localCompleted & 15) == 0)
-            {
-                Interlocked.Add(ref _extractedFiles, 16);
-                localCompleted = 0;
-            }
+            if (localCompleted > 0)
+                Interlocked.Add(ref _extractedFiles, localCompleted);
         }
-
-        if (localCompleted > 0)
-            Interlocked.Add(ref _extractedFiles, localCompleted);
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(copyBuffer);
+        }
     }
 
     private static void LogBootCachePresence(string gameDir, bool fastSkip, long elapsedMs)
@@ -422,7 +603,7 @@ public partial class AndroidBootEntry : Control
         GD.Print($"[android-boot] cache_ready fast_skip={fastSkip} ms={elapsedMs} " +
                  $"map_boot_v2={SizeOf("map_boot_v2.bin")}B hydrology_v2={SizeOf("hydrology_v2.bin")}B " +
                  $"political_rasters_v1={SizeOf("political_rasters_v1.bin")}B lakes_boot_v1={SizeOf("lakes_boot_v1.bin")}B " +
-                 $"sprite_index_v1={SizeOf("sprite_index_v1.json")}B");
+                 $"world_raster_boot_v1={SizeOf("world_raster_boot_v1.bin")}B sprite_index_v1={SizeOf("sprite_index_v1.json")}B");
     }
 
     private static Dictionary<string, string> LoadPackManifest(string manifestPath)

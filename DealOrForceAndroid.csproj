@@ -30,7 +30,7 @@
     <TieredCompilation>true</TieredCompilation>
     <TieredPGO>true</TieredPGO>
 
-    <!-- Mobile-safe GC & trimming policy (Decision-1: 96% Workstation GC, 97% untrimmed APK). -->
+    <!-- Mobile-safe GC & trimming policy (Decision-1: 96% Workstation GC, 97% untrimmed APK for F# + Ben.Demystifier; Mono SGen LOS threshold is 8 KB and heap capped by runtimeconfig.template.json). -->
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
     <AndroidEnableSGenConcurrent>true</AndroidEnableSGenConcurrent>

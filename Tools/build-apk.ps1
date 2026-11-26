@@ -23,6 +23,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $shellRoot = Split-Path -Parent $PSScriptRoot
+if ($CoreDir) {
+    $CoreDir = (Resolve-Path -LiteralPath $CoreDir).Path
+    # Godot starts its own MSBuild on import and export. It does not inherit the
+    # properties passed to the restore and build commands below.
+    $env:DOF_CORE_DIR = $CoreDir
+}
 
 # 1. Pin 64-bit .NET SDK + JDK 17
 $dotnet64Dir = 'C:\Program Files\dotnet'
@@ -186,6 +192,28 @@ if (-not (Test-Path -LiteralPath $artifactPath -PathType Leaf)) {
 # 4b. Post-export APK STORED(0) upgrade + zipalign -p 4 + apksigner re-sign (for APKs)
 # Eliminates double-DEFLATE on assets/android_game_fs.zip and godot#105852 audio seek stalls on all 114 audio streams!
 if (-not $Release) {
+    # Godot can finish exporting native files after its managed export fails.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $apk = [IO.Compression.ZipFile]::OpenRead($artifactPath)
+    try {
+        $assembly = 'DealOrForceAndroid.dll'
+        $publish = 'assets/.godot/mono/publish'
+        $managed = @($apk.Entries | Where-Object { $_.FullName -like "$publish/*/$assembly" -and $_.Length -gt 0 })
+        if ($managed.Count -eq 0) { throw "APK export is missing the managed game ($assembly)." }
+        $publishedAbi = [ordered]@{ 'arm64-v8a' = 'arm64'; 'x86_64' = 'x86_64' }
+        foreach ($abi in $publishedAbi.Keys) {
+            if (-not $apk.GetEntry("lib/$abi/libgodot_android.so")) { continue }
+            $runtime = $publishedAbi[$abi]
+            $entry = $apk.GetEntry("$publish/$runtime/$assembly")
+            if ($null -eq $entry -or $entry.Length -eq 0) {
+                throw "APK export is missing the managed game for $abi."
+            }
+        }
+        Write-Host "  Verified managed game in $($managed.Count) APK architecture(s)." -ForegroundColor Green
+    } finally {
+        $apk.Dispose()
+    }
+
     $btDir = Join-Path $androidSdk 'build-tools\36.1.0'
     if (-not (Test-Path -LiteralPath $btDir)) {
         $btDir = (Get-ChildItem -LiteralPath (Join-Path $androidSdk 'build-tools') -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
