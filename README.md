@@ -21,7 +21,8 @@ A clean, standalone **Godot 4.8 .NET (`net10.0`)** thin-shell Android client for
 
 ### Мобильные настройки / Mobile Guardrails
 - **Renderer**: Forward Mobile (`mobile`, Vulkan) с поддержкой GLES 3 (`PackedMapShader`, 12 texture units <= 16).
-- **GC & Trimming**: `<ServerGarbageCollection>false</ServerGarbageCollection>` (Workstation GC для 4–6 ГБ устройств), `<ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>`, `<PublishTrimmed>false</PublishTrimmed>` (безопасный F#/JSON/BDF3 round-trip).
+- **GC & Trimming**: `<ServerGarbageCollection>false</ServerGarbageCollection>` (Workstation GC для 4–6 ГБ устройств), `<ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>`, `<PublishTrimmed>false</PublishTrimmed>` (безопасный F#/JSON/BDF3 round-trip). `<RunAOTCompilation>` не включается в `.csproj`: эмпирическая проверка на `Godot.NET.Sdk/4.8.0-beta.3` + prebuilt Mono templates (`net10.0`, без установленного `android` workload) показала, что `-p:RunAOTCompilation=true` (включая `-r android-arm64`) не генерирует `.so`/`.aotdata`, оставляя JIT/TieredCompilation на `libmonosgen-2.0.so`.
+- **Native Rust SIMD (`libdof_kernels.so`)**: `Tools/sync-core.ps1` копирует `native_libs/{arm64-v8a,x86_64}/libdof_kernels.so` (собираются из `$(DoFCoreDir)\Tools\build-native-kernels.ps1`), а `Tools/ApkZipTool` + `Tools/build-apk.ps1` упаковывают `lib/<abi>/libdof_kernels.so` в APK в режиме `STORED(0)` и выравнивают по 16 КБ (`zipalign -f -P 16 4`).
 - **Zero Desktop Addons**: без `fennara`, `ziva_agent`, `godotsteam`, `godot_mcp`, `limboai`, Windows-only `luau`.
 
 ---

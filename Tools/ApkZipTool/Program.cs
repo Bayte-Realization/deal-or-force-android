@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -102,6 +103,7 @@ static class Program
     {
         var sw = Stopwatch.StartNew();
         var origMethods = ReadCentralDirectoryMethods(inApkPath);
+        var nativeLibsDir = ResolveNativeLibsDir(inApkPath);
         var tmp = outApkPath + ".tmp";
         if (File.Exists(tmp)) File.Delete(tmp);
 
@@ -109,6 +111,9 @@ static class Program
         var keptStored = 0;
         var keptDeflated = 0;
         var strippedSig = 0;
+        var strippedSo = 0;
+        var injectedSo = 0;
+        var apkAbis = new SortedSet<string>(StringComparer.Ordinal);
         var buf = new byte[524288];
 
         using (var inFs = new FileStream(inApkPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1048576))
@@ -123,6 +128,16 @@ static class Program
                 {
                     strippedSig++;
                     continue;
+                }
+
+                if (TryExtractLibAbi(name, out var abi))
+                {
+                    apkAbis.Add(abi);
+                    if (name.Equals($"lib/{abi}/libdof_kernels.so", StringComparison.Ordinal))
+                    {
+                        strippedSo++;
+                        continue;
+                    }
                 }
 
                 var wasStored = origMethods.TryGetValue(name, out var m) && m == 0;
@@ -143,17 +158,43 @@ static class Program
                         dstStream.Write(buf, 0, read);
                 }
             }
+
+            if (nativeLibsDir != null)
+            {
+                if (apkAbis.Count == 0 && Directory.Exists(nativeLibsDir))
+                {
+                    foreach (var dir in Directory.GetDirectories(nativeLibsDir))
+                        apkAbis.Add(Path.GetFileName(dir));
+                }
+
+                foreach (var abi in apkAbis)
+                {
+                    var soPath = Path.Combine(nativeLibsDir, abi, "libdof_kernels.so");
+                    if (!File.Exists(soPath)) continue;
+
+                    var entryName = $"lib/{abi}/libdof_kernels.so";
+                    var dstEntry = outArchive.CreateEntry(entryName, CompressionLevel.NoCompression);
+                    dstEntry.LastWriteTime = new DateTimeOffset(File.GetLastWriteTimeUtc(soPath), TimeSpan.Zero);
+                    using (var inSo = File.OpenRead(soPath))
+                    using (var dstStream = dstEntry.Open())
+                        inSo.CopyTo(dstStream);
+                    injectedSo++;
+                }
+            }
         }
 
         File.Move(tmp, outApkPath, overwrite: true);
         var mb = new FileInfo(outApkPath).Length / (1024.0 * 1024.0);
-        Console.WriteLine($"[ApkZipTool] restore-apk OK: {mb:0.2} MB, upgraded_to_STORED={upgraded}, kept_STORED={keptStored}, kept_DEFLATED={keptDeflated}, stripped_sig={strippedSig}, ms={sw.ElapsedMilliseconds}");
+        Console.WriteLine($"[ApkZipTool] restore-apk OK: {mb.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)} MB, upgraded_to_STORED={upgraded}, kept_STORED={keptStored}, kept_DEFLATED={keptDeflated}, stripped_sig={strippedSig}, replaced_so={strippedSo}, injected_so={injectedSo}, ms={sw.ElapsedMilliseconds}");
         return 0;
     }
 
     private static int VerifyStored(string apkPath)
     {
-        var methods = ReadCentralDirectoryMethods(apkPath);
+        var entries = ReadCentralDirectoryEntries(apkPath);
+        var methods = new Dictionary<string, ushort>(entries.Count, StringComparer.Ordinal);
+        foreach (var kv in entries) methods[kv.Key] = kv.Value.Method;
+        var nativeLibsDir = ResolveNativeLibsDir(apkPath);
         var failures = 0;
 
         var printedFailures = 0;
@@ -188,8 +229,37 @@ static class Program
         var ctexStored = 0;
         var sparseTotal = 0;
         var sparseStored = 0;
-        foreach (var (name, m) in methods)
+        var soTotal = 0;
+        var soStored = 0;
+        var soAligned4K = 0;
+        var soAligned16K = 0;
+        var dofKernelsBundled = 0;
+        var apkAbis = new SortedSet<string>(StringComparer.Ordinal);
+
+        foreach (var (name, info) in entries)
         {
+            var m = info.Method;
+            if (TryExtractLibAbi(name, out var abi))
+            {
+                apkAbis.Add(abi);
+                if (name.EndsWith(".so", StringComparison.OrdinalIgnoreCase))
+                {
+                    soTotal++;
+                    if (m == 0)
+                    {
+                        soStored++;
+                        if (info.DataOffset % 4096 == 0) soAligned4K++;
+                        else Fail($"Native .so not 4KB-aligned: {name} (offset={info.DataOffset})");
+                        if (info.DataOffset % 16384 == 0) soAligned16K++;
+                    }
+                    else
+                    {
+                        Fail($"Native .so not STORED(0): {name} (method={m})");
+                    }
+                }
+                continue;
+            }
+
             if (IsImportedAudio(name))
             {
                 audioTotal++;
@@ -206,6 +276,23 @@ static class Program
             {
                 sparseTotal++;
                 if (m == 0) sparseStored++;
+            }
+        }
+
+        foreach (var abi in apkAbis)
+        {
+            var expectedOnDisk = nativeLibsDir != null && File.Exists(Path.Combine(nativeLibsDir, abi, "libdof_kernels.so"));
+            var entryName = $"lib/{abi}/libdof_kernels.so";
+            if (entries.TryGetValue(entryName, out var kInfo))
+            {
+                if (kInfo.Method == 0 && kInfo.DataOffset % 4096 == 0)
+                    dofKernelsBundled++;
+                else
+                    Fail($"Bundled {entryName} invalid: method={kInfo.Method}, dataOffset={kInfo.DataOffset}");
+            }
+            else if (expectedOnDisk || abi == "arm64-v8a")
+            {
+                Fail($"Missing native kernel in APK: {entryName}");
             }
         }
 
@@ -250,9 +337,40 @@ static class Program
 
         Console.WriteLine($"VERIFY_STORED apk_fs_zip_method={methods.GetValueOrDefault("assets/android_game_fs.zip", (ushort)99)} " +
                           $"audio_stored={audioStored}/{audioTotal} ctex_stored={ctexStored}/{ctexTotal} " +
-                          $"sparsepck_stored={sparseStored}/{sparseTotal} inner_media_stored={innerMediaStored}/{innerMediaTotal} " +
+                          $"sparsepck_stored={sparseStored}/{sparseTotal} so_stored={soStored}/{soTotal} " +
+                          $"so_4k={soAligned4K}/{soTotal} so_16k={soAligned16K}/{soTotal} dof_kernels_abis={dofKernelsBundled} " +
+                          $"inner_media_stored={innerMediaStored}/{innerMediaTotal} " +
                           $"inner_bin_stored={innerBinStored}/{innerBinTotal} failures={failures}");
         return failures == 0 ? 0 : 1;
+    }
+
+    private static bool TryExtractLibAbi(string entryName, out string abi)
+    {
+        abi = string.Empty;
+        if (!entryName.StartsWith("lib/", StringComparison.Ordinal)) return false;
+        var slash = entryName.IndexOf('/', 4);
+        if (slash <= 4) return false;
+        abi = entryName.Substring(4, slash - 4);
+        return abi.Length > 0;
+    }
+
+    private static string? ResolveNativeLibsDir(string apkPath)
+    {
+        var explicitDir = Environment.GetEnvironmentVariable("DOF_ANDROID_NATIVE_LIBS_DIR");
+        if (!string.IsNullOrWhiteSpace(explicitDir) && Directory.Exists(explicitDir))
+            return Path.GetFullPath(explicitDir);
+
+        foreach (var start in new[] { Path.GetDirectoryName(Path.GetFullPath(apkPath)), Directory.GetCurrentDirectory(), AppContext.BaseDirectory })
+        {
+            var cur = start;
+            for (var depth = 0; depth < 6 && !string.IsNullOrEmpty(cur); depth++)
+            {
+                var candidate = Path.Combine(cur, "native_libs");
+                if (Directory.Exists(candidate)) return candidate;
+                cur = Path.GetDirectoryName(cur);
+            }
+        }
+        return null;
     }
 
     private static bool IsApkSignatureFile(string name)
@@ -275,11 +393,22 @@ static class Program
 
     private static bool ShouldForceStoreInApk(string name) =>
         name.Equals("assets/android_game_fs.zip", StringComparison.Ordinal) ||
+        name.EndsWith(".so", StringComparison.OrdinalIgnoreCase) ||
         IsImportedAudio(name);
+
+    private readonly record struct ZipEntryInfo(ushort Method, long DataOffset);
 
     private static Dictionary<string, ushort> ReadCentralDirectoryMethods(string zipPath)
     {
-        var result = new Dictionary<string, ushort>(StringComparer.Ordinal);
+        var entries = ReadCentralDirectoryEntries(zipPath);
+        var result = new Dictionary<string, ushort>(entries.Count, StringComparer.Ordinal);
+        foreach (var kv in entries) result[kv.Key] = kv.Value.Method;
+        return result;
+    }
+
+    private static Dictionary<string, ZipEntryInfo> ReadCentralDirectoryEntries(string zipPath)
+    {
+        var result = new Dictionary<string, ZipEntryInfo>(StringComparer.Ordinal);
         using var fs = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read);
         var tailLen = (int)Math.Min(65557, fs.Length);
         fs.Position = fs.Length - tailLen;
@@ -303,6 +432,7 @@ static class Program
         var cd = new byte[cdSize];
         fs.ReadExactly(cd);
 
+        var lh = new byte[30];
         var pos = 0;
         while (pos + 46 <= cd.Length)
         {
@@ -311,9 +441,23 @@ static class Program
             var nameLen = BitConverter.ToUInt16(cd, pos + 28);
             var extraLen = BitConverter.ToUInt16(cd, pos + 30);
             var commentLen = BitConverter.ToUInt16(cd, pos + 32);
+            var relOffset = BitConverter.ToUInt32(cd, pos + 42);
             var name = Encoding.UTF8.GetString(cd, pos + 46, nameLen);
             pos += 46 + nameLen + extraLen + commentLen;
-            result[name] = method;
+
+            long dataOffset = -1;
+            if (relOffset + 30 <= fs.Length)
+            {
+                fs.Position = relOffset;
+                fs.ReadExactly(lh);
+                if (lh[0] == 0x50 && lh[1] == 0x4B && lh[2] == 0x03 && lh[3] == 0x04)
+                {
+                    var lhNameLen = BitConverter.ToUInt16(lh, 26);
+                    var lhExtraLen = BitConverter.ToUInt16(lh, 28);
+                    dataOffset = relOffset + 30L + lhNameLen + lhExtraLen;
+                }
+            }
+            result[name] = new ZipEntryInfo(method, dataOffset);
         }
         return result;
     }

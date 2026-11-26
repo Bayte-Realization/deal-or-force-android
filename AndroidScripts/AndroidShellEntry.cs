@@ -546,7 +546,7 @@ public partial class AndroidShellEntry : Control
             $"Campaign Seed: {c.Seed} | Elapsed: {c.ElapsedDays} d\n" +
             $"Sim Date: {c.Date.Year}-{c.Date.Month:00}-{c.Date.Day:00}\n" +
             $"Fingerprint: 0x{fp:X16}\n" +
-            $"GC Mode: {(System.Runtime.GCSettings.IsServerGC ? "Server" : "Workstation")} | Kernels: {(DealOrForce.Simulation.Kernels.NativeKernelsLoader.IsAvailable ? "Native" : "Managed C#")}\n" +
+            $"GC Mode: {(System.Runtime.GCSettings.IsServerGC ? "Server" : "Workstation")} | Kernels: {(DealOrForce.Simulation.Kernels.NativeKernelsLoader.IsAvailable ? $"Native (abi={DealOrForce.Simulation.Kernels.NativeKernelsLoader.AbiVersion}, simd={DealOrForce.Simulation.Kernels.NativeKernelsLoader.SimdLevel}, caps=0x{DealOrForce.Simulation.Kernels.NativeKernelsLoader.Capabilities:X})" : $"Managed C# ({DealOrForce.Simulation.Kernels.NativeKernelsLoader.Diagnostic})")}\n" +
             $"BaseDir: {baseDirDisplay}");
     }
 

@@ -740,5 +740,50 @@ if (-not $ForceRepackZip -and (Test-Path -LiteralPath $zipPath) -and ($existingS
     Write-Host "  packed android_game_fs.zip ($zipMb MB, $($packFiles.Count) files, skipped_pck_gfx=$skippedPckGfx, stamp=$stamp)" -ForegroundColor Green
 }
 
+# 3b. Sync native Rust SIMD libraries (libdof_kernels.so) for arm64-v8a & x86_64
+Write-Host '== 3b/4 syncing native_libs (libdof_kernels.so) ==' -ForegroundColor Cyan
+$coreNativeStage = Join-Path $resolvedCore 'tmp_logs\native_kernels\android'
+$coreNativeSrc = Join-Path $resolvedCore 'native\dof_kernels'
+$coreBuildKernels = Join-Path $resolvedCore 'Tools\build-native-kernels.ps1'
+$needNativeRebuild = $false
+foreach ($abi in @('arm64-v8a', 'x86_64')) {
+    $stagedSo = Join-Path $coreNativeStage "$abi\libdof_kernels.so"
+    if (-not (Test-Path -LiteralPath $stagedSo)) {
+        $needNativeRebuild = $true
+        break
+    }
+    if (Test-Path -LiteralPath $coreNativeSrc) {
+        $soTime = (Get-Item -LiteralPath $stagedSo).LastWriteTimeUtc
+        $newerSrc = Get-ChildItem -LiteralPath $coreNativeSrc -Recurse -Include '*.rs','Cargo.toml' -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTimeUtc -gt $soTime } | Select-Object -First 1
+        if ($newerSrc) { $needNativeRebuild = $true; break }
+    }
+}
+if ($needNativeRebuild -and (Test-Path -LiteralPath $coreBuildKernels)) {
+    $cargoCheck = Get-Command cargo -ErrorAction SilentlyContinue
+    if (-not $cargoCheck -and (Test-Path (Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe'))) {
+        $env:PATH = (Join-Path $env:USERPROFILE '.cargo\bin') + ';' + $env:PATH
+        $cargoCheck = Get-Command cargo -ErrorAction SilentlyContinue
+    }
+    if ($cargoCheck) {
+        Write-Host '  rebuilding stale/missing Android libdof_kernels.so via Tools\build-native-kernels.ps1...' -ForegroundColor DarkCyan
+        & $coreBuildKernels -Targets android -SkipTest -AndroidRepo $shellRoot
+        if ($LASTEXITCODE -ne 0) { throw "build-native-kernels.ps1 failed (exit $LASTEXITCODE)." }
+    }
+}
+foreach ($abi in @('arm64-v8a', 'x86_64')) {
+    $stagedSo = Join-Path $coreNativeStage "$abi\libdof_kernels.so"
+    if (Test-Path -LiteralPath $stagedSo) {
+        $destDir = Join-Path $shellRoot "native_libs\$abi"
+        New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+        $destSo = Join-Path $destDir 'libdof_kernels.so'
+        Copy-Item -LiteralPath $stagedSo -Destination $destSo -Force
+        $kb = [math]::Round((Get-Item -LiteralPath $destSo).Length / 1KB, 1)
+        Write-Host "  native_libs/$abi/libdof_kernels.so ($kb KB)" -ForegroundColor Green
+    } else {
+        Write-Warning "Missing staged native kernel '$stagedSo'; APK will use C# fallback for $abi."
+    }
+}
+
 Write-Host 'Core sync complete.' -ForegroundColor Green
 exit 0

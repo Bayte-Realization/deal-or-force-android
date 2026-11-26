@@ -16,6 +16,7 @@ param(
     [switch]$Launch,
     [string]$DeviceSerial,
     [switch]$SkipSync,
+    [switch]$SkipImport,
     [switch]$ExcludeMusic,
     [switch]$PrebakeMapCache,
     [switch]$DryRun
@@ -173,9 +174,13 @@ $mode = if ($useReleaseExport) { '--export-release' } else { '--export-debug' }
 $prevPref = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
 try {
-    Write-Host '== importing synced res:// assets via Godot headless ==' -ForegroundColor Cyan
-    & $Godot --headless --editor --path $shellRoot --import 2>&1 | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "Godot asset import failed with exit code $LASTEXITCODE." }
+    if (-not $SkipImport) {
+        Write-Host '== importing synced res:// assets via Godot headless ==' -ForegroundColor Cyan
+        & $Godot --headless --editor --path $shellRoot --import --quit 2>&1 | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "Godot asset import failed with exit code $LASTEXITCODE." }
+    } else {
+        Write-Host '== skipping Godot asset import (-SkipImport) ==' -ForegroundColor DarkCyan
+    }
 
     Write-Host "== exporting via Godot ($mode) ==" -ForegroundColor Cyan
     & $Godot --headless --path $shellRoot $mode $preset $artifactPath 2>&1 | Out-Host
@@ -240,12 +245,16 @@ if (-not $Release) {
     $unalignedApk = $artifactPath + '.stored.unaligned.apk'
     $alignedApk = $artifactPath + '.stored.aligned.apk'
     try {
-        Write-Host '== 4b/5 upgrading android_game_fs.zip + audio streams to TRUE STORED(0) ==' -ForegroundColor Cyan
+        Write-Host '== 4b/5 upgrading android_game_fs.zip, audio & native .so libs to TRUE STORED(0) ==' -ForegroundColor Cyan
         & dotnet run --project $zipToolProj -c Release -- restore-apk $artifactPath $unalignedApk
         if ($LASTEXITCODE -ne 0) { throw "ApkZipTool restore-apk failed (exit $LASTEXITCODE)." }
 
-        Write-Host '== 4c/5 zipalign -f -p 4 + apksigner sign & verify ==' -ForegroundColor Cyan
-        & $zipalign -f -p 4 $unalignedApk $alignedApk
+        $zipHelp = (& $zipalign 2>&1 | Out-String)
+        $alignArgs = if ($zipHelp -match '-P <pagesize_kb>') { @('-f', '-P', '16', '4') } else { @('-f', '-p', '4') }
+        $verifyAlignArgs = if ($zipHelp -match '-P <pagesize_kb>') { @('-c', '-P', '16', '4') } else { @('-c', '-p', '4') }
+
+        Write-Host "== 4c/5 zipalign ($($alignArgs -join ' ')) + apksigner sign & verify ==" -ForegroundColor Cyan
+        & $zipalign @alignArgs $unalignedApk $alignedApk
         if ($LASTEXITCODE -ne 0) { throw "zipalign failed (exit $LASTEXITCODE)." }
 
         & $apksigner sign --ks $ksPath --ks-key-alias $ksAlias --ks-pass "pass:$ksPass" --out $artifactPath $alignedApk
@@ -253,6 +262,9 @@ if (-not $Release) {
 
         & $apksigner verify --print-certs $artifactPath
         if ($LASTEXITCODE -ne 0) { throw "apksigner verify failed (exit $LASTEXITCODE)." }
+
+        & $zipalign @verifyAlignArgs $artifactPath
+        if ($LASTEXITCODE -ne 0) { throw "zipalign verify failed (exit $LASTEXITCODE)." }
 
         & dotnet run --project $zipToolProj -c Release -- verify-stored $artifactPath
         if ($LASTEXITCODE -ne 0) { throw "ApkZipTool verify-stored failed (exit $LASTEXITCODE)." }

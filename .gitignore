@@ -38,3 +38,8 @@ local.properties
 .fennara/
 .cursor/
 .agents/
+
+# Native Rust SIMD kernels (copied/built into native_libs/ before APK export)
+native_libs/
+*.so
+*.dll
