@@ -155,8 +155,10 @@ foreach ($sub in $resSubfolders) {
 }
 
 # 3a. Sync missing .import files (preserving UID without stale PC cache paths), prune orphans,
-# and enforce mobile texture size limits while keeping compress/mode=0 (CPU GetImage()-safe on GLES3!).
-Write-Host '== 3a/4 applying mobile texture .import caps (compress/mode=0 preserved) ==' -ForegroundColor Cyan
+# and enforce mobile texture size limits. Keep compress/mode=0 for CPU GetImage()-read assets
+# on GLES3, while using ETC2/ASTC VRAM compression (compress/mode=2) for large pure-GPU splash,
+# menu-globe, brand, and sky textures that never call GetImage() on mobile.
+Write-Host '== 3a/4 applying mobile texture .import caps & selective ETC2/ASTC ==' -ForegroundColor Cyan
 
 function Get-MobileTextureImportOverrides([string]$relAssetUnix) {
     $ov = [ordered]@{ 'compress/mode' = '0' }
@@ -164,15 +166,24 @@ function Get-MobileTextureImportOverrides([string]$relAssetUnix) {
         $ov['process/size_limit'] = '256'
         $ov['mipmaps/generate'] = 'true'
     } elseif ($relAssetUnix -match '^gfx/loading/') {
+        $ov['compress/mode'] = '2'
         $ov['process/size_limit'] = '1280'
     } elseif ($relAssetUnix -eq 'gfx/interface/brand/menu_globe.jpg') {
+        $ov['compress/mode'] = '2'
         $ov['process/size_limit'] = '2048'
         $ov['mipmaps/generate'] = 'true'
     } elseif ($relAssetUnix -eq 'gfx/interface/brand/menu_globe_lights.png') {
+        $ov['compress/mode'] = '2'
         $ov['process/size_limit'] = '1024'
     } elseif ($relAssetUnix -eq 'gfx/interface/brand/menu_world.png') {
+        $ov['compress/mode'] = '2'
         $ov['process/size_limit'] = '1280'
+    } elseif ($relAssetUnix -eq 'gfx/globe/globe_space_background.png') {
+        $ov['compress/mode'] = '2'
+        $ov['process/size_limit'] = '2048'
+        $ov['mipmaps/generate'] = 'true'
     } elseif ($relAssetUnix -match '(?:^|/)(?:studio_logo_|game_logo_|brand_logo_)[^/]+\.png$') {
+        $ov['compress/mode'] = '2'
         $ov['process/size_limit'] = '1024'
     }
     return $ov
@@ -778,6 +789,12 @@ foreach ($abi in @('arm64-v8a', 'x86_64')) {
         New-Item -ItemType Directory -Force -Path $destDir | Out-Null
         $destSo = Join-Path $destDir 'libdof_kernels.so'
         Copy-Item -LiteralPath $stagedSo -Destination $destSo -Force
+        $gradleMainDir = Join-Path $shellRoot 'android\build\src\main'
+        if (Test-Path -LiteralPath $gradleMainDir) {
+            $jniDir = Join-Path $gradleMainDir "jniLibs\$abi"
+            New-Item -ItemType Directory -Force -Path $jniDir | Out-Null
+            Copy-Item -LiteralPath $stagedSo -Destination (Join-Path $jniDir 'libdof_kernels.so') -Force
+        }
         $kb = [math]::Round((Get-Item -LiteralPath $destSo).Length / 1KB, 1)
         Write-Host "  native_libs/$abi/libdof_kernels.so ($kb KB)" -ForegroundColor Green
     } else {

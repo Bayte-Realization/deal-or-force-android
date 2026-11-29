@@ -1,7 +1,7 @@
-# Deal or Force — Android Client (PortAlpha 0.8.7.3 · Thin-Shell)
+# Deal or Force — Android Client (PortAlpha 0.8.8.6 · Thin-Shell)
 
-Чистый мобильный клиент **Deal or Force** (**PortAlpha 0.8.7.3**, `versionCode=13`) на **Godot 4.8 .NET (`net10.0`)** с разделяемым чистым C#-ядром симуляции.  
-A clean, standalone **Godot 4.8 .NET (`net10.0`)** thin-shell Android client for **Deal or Force** (**PortAlpha 0.8.7.3**, `versionCode=13`) sharing the deterministic pure-C# simulation and mobile platform core with the main desktop repository.
+Чистый мобильный клиент **Deal or Force** (**PortAlpha 0.8.8.6**, `versionCode=15`) на **Godot 4.8 .NET (`net10.0`)** с разделяемым чистым C#-ядром симуляции.  
+A clean, standalone **Godot 4.8 .NET (`net10.0`)** thin-shell Android client for **Deal or Force** (**PortAlpha 0.8.8.6**, `versionCode=15`) sharing the deterministic pure-C# simulation and mobile platform core with the main desktop repository.
 
 ---
 
@@ -41,7 +41,7 @@ dotnet build DealOrForceAndroid.csproj
 powershell -ExecutionPolicy Bypass -File Tools\build-apk.ps1 -DryRun
 
 # 4. Собрать Debug APK и установить на телефон по USB / Build & install Debug APK
-powershell -ExecutionPolicy Bypass -File Tools\build-apk.ps1 -Godot "<path-to-Godot-4.8-beta3-mono.exe>" -Install -Launch
+powershell -ExecutionPolicy Bypass -File Tools\build-apk.ps1 -Godot "<path-to-Godot-4.8-rc1-mono.exe>" -Install -Launch
 ```
 
 ### Подключение `core` как git-подмодуля / Adding `core` Submodule
@@ -52,5 +52,5 @@ powershell -ExecutionPolicy Bypass -File Tools\sync-core.ps1 -InitSubmoduleUrl h
 ### Предварительные требования для сборки APK / Prerequisites for APK Export
 - **JDK 17** (`Microsoft OpenJDK 17`; `Tools/build-apk.ps1` автоматически ставит его в `PATH` раньше JDK 25+).
 - **Android SDK**: `platform-tools`, `build-tools;35.0.1`, `platforms;android-35` (и опционально `ndk;28.1.13356709`, `cmake;3.10.2.4988404`), переменная `ANDROID_HOME`.
-- **Godot 4.8.beta3.mono** + установленные Android Export Templates (`%APPDATA%\Godot\export_templates\4.8.beta3.mono`).
+- **Godot 4.8.rc1.mono** + установленные Android Export Templates (`%APPDATA%\Godot\export_templates\4.8.rc1.mono`).
 - **.NET Android Workload**: `"C:\Program Files\dotnet\dotnet.exe" workload install android`.

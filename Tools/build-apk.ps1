@@ -2,7 +2,7 @@
 #
 # Pins 64-bit .NET SDK + JDK 17 ahead of PATH, runs sync-core.ps1 (staging Scripts/, Scenes/,
 # res:// assets, and android_game_fs.zip), builds DealOrForceAndroid.csproj, imports assets
-# with Godot 4.8.beta3 headless, exports signed Debug APK or Release AAB, and optionally
+# with Godot 4.8.rc1 headless, exports signed Debug APK or Release AAB, and optionally
 # installs/launches via adb.
 #
 # Compatible with both Windows PowerShell 5.1 and pwsh 7+.
@@ -96,7 +96,7 @@ if (-not $SkipSync) {
 $preset = if ($Release) { 'Android (Release AAB)' } else { 'Android (Debug APK)' }
 $outRel = if ($Release) { 'build\android\DealOrForce-release.aab' } elseif ($UseDebugTemplate) { 'build\android\DealOrForce-debug.apk' } else { 'build\android\DealOrForce-release.apk' }
 $artifactPath = Join-Path $shellRoot $outRel
-$templateDir = Join-Path $env:APPDATA 'Godot\export_templates\4.8.beta3.mono'
+$templateDir = Join-Path $env:APPDATA 'Godot\export_templates\4.8.rc1.mono'
 $useReleaseExport = $Release -or (-not $UseDebugTemplate)
 $buildConfig = if ($useReleaseExport) { 'Release' } else { 'Debug' }
 
@@ -137,19 +137,30 @@ if (-not $jdk17Home) { throw 'JDK 17 is required for Android exports (winget ins
 if (-not $androidSdk) { throw 'Android SDK not found (install SDK Platform 36 + Build-Tools 36.1.0 + platform-tools and set ANDROID_HOME).' }
 $reqTemplate = if ($useReleaseExport) { 'android_release.apk' } else { 'android_debug.apk' }
 if (-not (Test-Path -LiteralPath (Join-Path $templateDir $reqTemplate))) {
-    throw "Godot 4.8.beta3.mono Android export template '$reqTemplate' missing in $templateDir."
+    throw "Godot 4.8.rc1.mono Android export template '$reqTemplate' missing in $templateDir."
 }
 
 if (-not $Godot -or -not (Test-Path -LiteralPath $Godot)) {
-    $autoGodot = 'C:\GodotEngineNet 4.8-Beta3\Godot_v4.8-beta3_mono_win64_console.exe'
+    $autoGodot = 'C:\GodotEngineNet 4.8-RC1\Godot_v4.8-rc1_mono_win64_console.exe'
     if (Test-Path -LiteralPath $autoGodot) { $Godot = $autoGodot }
 }
 if (-not $Godot -or -not (Test-Path -LiteralPath $Godot)) {
-    throw 'Pass -Godot <matching Godot 4.8.beta3 .NET executable> or set GODOT_EXECUTABLE.'
+    throw 'Pass -Godot <matching Godot 4.8.rc1 .NET executable> or set GODOT_EXECUTABLE.'
 }
 if (-not [IO.Path]::GetFileName($Godot).EndsWith('_console.exe', [StringComparison]::OrdinalIgnoreCase)) {
     $consoleGodot = $Godot.Substring(0, $Godot.Length - 4) + '_console.exe'
     if (Test-Path -LiteralPath $consoleGodot -PathType Leaf) { $Godot = $consoleGodot }
+}
+$androidCsproj = Join-Path $shellRoot 'DealOrForceAndroid.csproj'
+$androidProjectSdk = ([xml](Get-Content -LiteralPath $androidCsproj -Raw)).Project.Sdk
+if ($androidProjectSdk -match '/(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)(?:-(?<status>[A-Za-z]+)\.?(?<number>\d+))?') {
+    $expectedPrefix = "$($Matches.major).$($Matches.minor)."
+    if ($Matches.patch -ne '0') { $expectedPrefix += "$($Matches.patch)." }
+    $expectedPrefix += if ($Matches.status) { "$($Matches.status.ToLowerInvariant())$($Matches.number)." } else { 'stable.' }
+    $actualVer = (& $Godot --version | Select-Object -Last 1).ToString().Trim()
+    if (-not $actualVer.StartsWith($expectedPrefix, [StringComparison]::Ordinal)) {
+        throw "Godot $actualVer ($Godot) does not match DealOrForceAndroid.csproj SDK $androidProjectSdk (wants $expectedPrefix*)."
+    }
 }
 
 # 3. Restore NuGet packages (incl. M1 CommunityToolkit.HighPerformance / System.Numerics.Tensors / K4os.Compression.LZ4) and compile
