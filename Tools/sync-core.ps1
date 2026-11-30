@@ -182,7 +182,13 @@ function Get-MobileTextureImportOverrides([string]$relAssetUnix) {
         $ov['compress/mode'] = '2'
         $ov['process/size_limit'] = '2048'
         $ov['mipmaps/generate'] = 'true'
-    } elseif ($relAssetUnix -match '(?:^|/)(?:studio_logo_|game_logo_|brand_logo_)[^/]+\.png$') {
+    } elseif ($relAssetUnix -match '(?:^|/)studio_logo_[^/]+\.png$') {
+        # The studio mark is flat colour with sharp edges and is the first thing on screen.
+        # It stays lossless (about 3.5 MB at 1024 px, with the mipmaps the core asks for);
+        # the textured game plaques below take block compression without showing it.
+        $ov['compress/mode'] = '0'
+        $ov['process/size_limit'] = '1024'
+    } elseif ($relAssetUnix -match '(?:^|/)(?:game_logo_|brand_logo_)[^/]+\.png$') {
         $ov['compress/mode'] = '2'
         $ov['process/size_limit'] = '1024'
     }
