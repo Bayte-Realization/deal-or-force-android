@@ -118,7 +118,7 @@ if ($Release) {
     $gradleText = [IO.File]::ReadAllText($gradleFile)
     $kept = "noCompress 'oggvorbisstr', 'mp3str', 'sample', 'ctex', 'zip', 'sparsepck', 'fontdata', 'pack'"
     if (-not $gradleText.Contains($kept)) {
-        $gradleText = [regex]::Replace($gradleText, "    androidResources \{\s+noCompress [^}]*\}\s+", '')
+        $gradleText = [regex]::Replace($gradleText, '(?m)^    androidResources \{[^}]*\}\s*?$', '').TrimEnd() + "`n"
         $anchor = "    assetPacks = [`":assetPackInstallTime`"]"
         if (-not $gradleText.Contains($anchor)) { throw "The Android build template changed: no '$anchor' in $gradleFile." }
         $rule = "    androidResources {`n        $kept`n    }`n`n"
