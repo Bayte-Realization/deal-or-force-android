@@ -91,6 +91,8 @@ if ($PrebakeMapCache) { $syncArgs['PrebakeMapCache'] = $true }
 # A bundle is built by Gradle from the engine's own Android project. It is unpacked before the core sync,
 # so the sync finds it and stages libdof_kernels.so into it; an unpacked project of another engine is replaced.
 if ($Release) {
+    # A daemon left behind holds two gigabytes for hours.
+    $env:GRADLE_OPTS = ('-Dorg.gradle.daemon=false ' + $env:GRADLE_OPTS).Trim()
     $gradleRoot = Join-Path $shellRoot 'android'
     $gradleBuild = Join-Path $gradleRoot 'build'
     $gradleStamp = Join-Path $gradleRoot '.build_version'
