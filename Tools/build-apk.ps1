@@ -88,6 +88,37 @@ if ($CoreDir) { $syncArgs['CoreDir'] = $CoreDir }
 if ($DryRun) { $syncArgs['VerifyOnly'] = $true }
 if ($ExcludeMusic) { $syncArgs['ExcludeMusic'] = $true }
 if ($PrebakeMapCache) { $syncArgs['PrebakeMapCache'] = $true }
+# A bundle is built by Gradle from the engine's own Android project. It is unpacked before the core sync,
+# so the sync finds it and stages libdof_kernels.so into it; an unpacked project of another engine is replaced.
+if ($Release) {
+    $gradleRoot = Join-Path $shellRoot 'android'
+    $gradleBuild = Join-Path $gradleRoot 'build'
+    $gradleStamp = Join-Path $gradleRoot '.build_version'
+    $engineStamp = '4.8.rc1.mono'
+    $sourceZip = Join-Path $env:APPDATA "Godot\export_templates\$engineStamp\android_source.zip"
+    if (-not (Test-Path -LiteralPath $sourceZip -PathType Leaf)) { throw "Android build template missing: $sourceZip" }
+    $stamp = if (Test-Path -LiteralPath $gradleStamp) { (Get-Content -LiteralPath $gradleStamp -Raw).Trim() } else { '' }
+    if ($stamp -ne $engineStamp -or -not (Test-Path -LiteralPath (Join-Path $gradleBuild 'build.gradle'))) {
+        Write-Host "== unpacking the Android build template ($engineStamp) ==" -ForegroundColor Cyan
+        if (Test-Path -LiteralPath $gradleBuild) { Remove-Item -LiteralPath $gradleBuild -Recurse -Force }
+        New-Item -ItemType Directory -Force -Path $gradleBuild | Out-Null
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory($sourceZip, $gradleBuild)
+        New-Item -ItemType File -Force -Path (Join-Path $gradleBuild '.gdignore') | Out-Null
+        [IO.File]::WriteAllText($gradleStamp, "$engineStamp`n")
+    }
+    # Sound is streamed with seeks and the game's data is a zip already: neither may be deflated again
+    # in what Google Play installs (godot#105852, the same rule ApkZipTool keeps for the APK).
+    $gradleFile = Join-Path $gradleBuild 'build.gradle'
+    $gradleText = [IO.File]::ReadAllText($gradleFile)
+    if ($gradleText -notmatch 'noCompress') {
+        $anchor = "    assetPacks = [`":assetPackInstallTime`"]"
+        if (-not $gradleText.Contains($anchor)) { throw "The Android build template changed: no '$anchor' in $gradleFile." }
+        $rule = "    androidResources {`n        noCompress 'oggvorbisstr', 'mp3str', 'sample', 'ctex', 'zip', 'sparsepck', 'fontdata'`n    }`n`n"
+        [IO.File]::WriteAllText($gradleFile, $gradleText.Replace($anchor, $rule + $anchor))
+    }
+}
+
 if (-not $SkipSync) {
     & (Join-Path $PSScriptRoot 'sync-core.ps1') @syncArgs
     if ($LASTEXITCODE -ne 0) { throw 'Core sync failed.' }
@@ -135,7 +166,7 @@ if ($DryRun) {
 
 if (-not $jdk17Home) { throw 'JDK 17 is required for Android exports (winget install Microsoft.OpenJDK.17).' }
 if (-not $androidSdk) { throw 'Android SDK not found (install SDK Platform 36 + Build-Tools 36.1.0 + platform-tools and set ANDROID_HOME).' }
-$reqTemplate = if ($useReleaseExport) { 'android_release.apk' } else { 'android_debug.apk' }
+$reqTemplate = if ($Release) { 'android_source.zip' } elseif ($useReleaseExport) { 'android_release.apk' } else { 'android_debug.apk' }
 if (-not (Test-Path -LiteralPath (Join-Path $templateDir $reqTemplate))) {
     throw "Godot 4.8.rc1.mono Android export template '$reqTemplate' missing in $templateDir."
 }

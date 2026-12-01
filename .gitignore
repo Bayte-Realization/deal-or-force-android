@@ -21,6 +21,7 @@ android_game_fs.version
 cache/
 
 # Build & scratch outputs
+android/
 build/
 tmp/
 tmp_logs/
