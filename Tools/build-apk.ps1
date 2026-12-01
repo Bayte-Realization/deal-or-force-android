@@ -19,6 +19,9 @@ param(
     [switch]$SkipImport,
     [switch]$ExcludeMusic,
     [switch]$PrebakeMapCache,
+    # The game runs on CoreCLR on Android (the owner's decision, 1 December 2026); -Mono keeps the engine's own runtime.
+    [switch]$Mono,
+    [string]$Crossgen2 = $env:DOF_CROSSGEN2,
     [switch]$DryRun
 )
 
@@ -113,10 +116,12 @@ if ($Release) {
     # in what Google Play installs (godot#105852, the same rule ApkZipTool keeps for the APK).
     $gradleFile = Join-Path $gradleBuild 'build.gradle'
     $gradleText = [IO.File]::ReadAllText($gradleFile)
-    if ($gradleText -notmatch 'noCompress') {
+    $kept = "noCompress 'oggvorbisstr', 'mp3str', 'sample', 'ctex', 'zip', 'sparsepck', 'fontdata', 'pack'"
+    if (-not $gradleText.Contains($kept)) {
+        $gradleText = [regex]::Replace($gradleText, "    androidResources \{\s+noCompress [^}]*\}\s+", '')
         $anchor = "    assetPacks = [`":assetPackInstallTime`"]"
         if (-not $gradleText.Contains($anchor)) { throw "The Android build template changed: no '$anchor' in $gradleFile." }
-        $rule = "    androidResources {`n        noCompress 'oggvorbisstr', 'mp3str', 'sample', 'ctex', 'zip', 'sparsepck', 'fontdata'`n    }`n`n"
+        $rule = "    androidResources {`n        $kept`n    }`n`n"
         [IO.File]::WriteAllText($gradleFile, $gradleText.Replace($anchor, $rule + $anchor))
     }
 }
@@ -323,6 +328,28 @@ if (-not $Release) {
         if (Test-Path -LiteralPath $unalignedApk) { Remove-Item -LiteralPath $unalignedApk -Force -ErrorAction SilentlyContinue }
         if (Test-Path -LiteralPath $alignedApk) { Remove-Item -LiteralPath $alignedApk -Force -ErrorAction SilentlyContinue }
     }
+}
+
+# 4d. CoreCLR in place of Mono: days twice as fast and loading 2.5 times faster on a Galaxy S22
+# (docs/CORECLR_ANDROID_2026_11_29_RU.md of the core project). The Mono file stays beside it.
+if ($useReleaseExport -and -not $Mono) {
+    $core = if ($CoreDir) { $CoreDir } else { Join-Path (Split-Path -Parent $shellRoot) 'deal-or-force-godot-4-8' }
+    $repack = Join-Path $core 'Tools\CoreClrAndroid\build.py'
+    if (-not (Test-Path -LiteralPath $repack -PathType Leaf)) { throw "No CoreCLR repackager at $repack; -Mono builds without it." }
+    $clrHome = Join-Path (Split-Path -Parent $shellRoot) 'deal-or-force-tools\coreclr-android'
+    if (-not $Crossgen2) { $Crossgen2 = Join-Path $clrHome 'crossgen2\crossgen2.exe' }
+    if (-not (Test-Path -LiteralPath $Crossgen2 -PathType Leaf)) { throw "crossgen2.exe not found at $Crossgen2 (NuGet microsoft.netcore.app.crossgen2.win-x64, the runtime's version)." }
+    $monoPath = $artifactPath -replace '-release(\.[a-z]+)$', '-mono$1'
+    $clrPath = $artifactPath -replace '-release(\.[a-z]+)$', '-coreclr-new$1'
+    Write-Host '== 4d/5 CoreCLR in place of Mono ==' -ForegroundColor Cyan
+    $env:DOF_JAVA_HOME = $jdk17Home
+    & python $repack $artifactPath $clrPath --package 'com.bayterealization.dealorforce' --r2r $Crossgen2 --work (Join-Path $clrHome 'work') 2>&1 | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "The CoreCLR step failed (exit $LASTEXITCODE)." }
+    Move-Item -LiteralPath $artifactPath -Destination $monoPath -Force
+    Move-Item -LiteralPath $clrPath -Destination $artifactPath -Force
+    Remove-Item -LiteralPath ($clrPath + '.idsig') -Force -ErrorAction SilentlyContinue
+    Write-Host "  CoreCLR: $artifactPath" -ForegroundColor Green
+    Write-Host "  Mono   : $monoPath" -ForegroundColor DarkGray
 }
 
 $sizeMb = [math]::Round((Get-Item -LiteralPath $artifactPath).Length / 1MB, 1)
