@@ -1,56 +1,51 @@
-# Deal or Force — Android Client (PortAlpha 0.8.8.6 · Thin-Shell)
+# Deal or Force — Android (PortAlpha 0.9.3.6)
 
-Чистый мобильный клиент **Deal or Force** (**PortAlpha 0.8.8.6**, `versionCode=15`) на **Godot 4.8 .NET (`net10.0`)** с разделяемым чистым C#-ядром симуляции.  
-A clean, standalone **Godot 4.8 .NET (`net10.0`)** thin-shell Android client for **Deal or Force** (**PortAlpha 0.8.8.6**, `versionCode=15`) sharing the deterministic pure-C# simulation and mobile platform core with the main desktop repository.
+Проект сборки **Deal or Force** для Android: **PortAlpha 0.9.3.6**, `versionCode` 24, **Godot 4.8 RC 1 .NET** (`net10.0`). Сама игра — её симуляция, интерфейс и данные — живёт в основном репозитории [Bayte-Realization/deal-or-force](https://github.com/Bayte-Realization/deal-or-force) (ветка `PortAlpha`); здесь только то, что нужно телефону: пресеты экспорта, проект C# и скрипты сборки.
+The Android build project for **Deal or Force**: **PortAlpha 0.9.3.6**, `versionCode` 24, **Godot 4.8 RC 1 .NET** (`net10.0`). The game itself — its simulation, interface and data — lives in the main repository [Bayte-Realization/deal-or-force](https://github.com/Bayte-Realization/deal-or-force) (branch `PortAlpha`); this one holds only what a phone needs: export presets, the C# project and the build scripts.
 
----
-
-## Архитектура / Architecture (Variant B)
-
-Вместо форка всей симуляции и неминуемого рассинхрона между ПК и Android этот репозиторий содержит **только мобильную оболочку** (`project.godot` под `mobile` Vulkan/GLES3, `ETC2/ASTC`, нулевые десктопные/редакторские GDExtension-аддоны, Android-пресеты и мобильный UI), а симуляция и платформенный слой подключаются напрямую из основного репозитория через MSBuild-свойство `$(DoFCoreDir)`:
-
-1. **Явный параметр / Explicit override**: `-p:DoFCoreDir=<path>` или переменная окружения `DOF_CORE_DIR`.
-2. **Git-подмодуль / Standalone CI**: `./core` (`git submodule add <url> core`).
-3. **Локальная разработка / Local workstation**: соседний каталог `../deal-or-force-godot-4-8` (используется автоматически, если `./core` не инициализирован).
-
-### Что подключается из ядра / Shared Core Links
-- `Scripts/Simulation/**/*.cs` + `Scripts/Rules/DealOrForce.Rules.fsproj` (100% детерминированная симуляция без зависимостей от Godot и с чистым C#-фолбэком для `dof_kernels`).
-- `Scripts/Platform/PlatformProfile.cs` — форм-фактор (`Desktop` / `AndroidPhone` / `AndroidTablet`), `SafeAreaInsets`, `UiScaleFactor`, минимальные тач-цели `44–48dp`, `PlatformGraphicsTier` и защитные флаги (`IsSteamSupported`, `IsDesktopFileDialogSupported`, `IsExternalWorkerModSupported`).
-- `Scripts/Platform/TouchGestureMath.cs` — детерминированный конечный автомат мультитач-жестов (1-пальцевый пан с инерцией, 2-пальцевый pinch-to-zoom, 2-пальцевый наклон/поворот 3D-глобуса, тап vs долгое нажатие как ПКМ, `PostPinchGrace`).
-- `Scripts/Platform/GodotPlatformBridge.cs`, `Scripts/Input/TouchCameraAdapter.cs`, `Scripts/GamePaths.cs`.
-
-### Мобильные настройки / Mobile Guardrails
-- **Renderer**: Forward Mobile (`mobile`, Vulkan) с поддержкой GLES 3 (`PackedMapShader`, 12 texture units <= 16).
-- **GC & Trimming**: `<ServerGarbageCollection>false</ServerGarbageCollection>` (Workstation GC для 4–6 ГБ устройств), `<ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>`, `<PublishTrimmed>false</PublishTrimmed>` (безопасный F#/JSON/BDF3 round-trip). `<RunAOTCompilation>` не включается в `.csproj`: эмпирическая проверка на `Godot.NET.Sdk/4.8.0-beta.3` + prebuilt Mono templates (`net10.0`, без установленного `android` workload) показала, что `-p:RunAOTCompilation=true` (включая `-r android-arm64`) не генерирует `.so`/`.aotdata`, оставляя JIT/TieredCompilation на `libmonosgen-2.0.so`.
-- **Native Rust SIMD (`libdof_kernels.so`)**: `Tools/sync-core.ps1` копирует `native_libs/{arm64-v8a,x86_64}/libdof_kernels.so` (собираются из `$(DoFCoreDir)\Tools\build-native-kernels.ps1`), а `Tools/ApkZipTool` + `Tools/build-apk.ps1` упаковывают `lib/<abi>/libdof_kernels.so` в APK в режиме `STORED(0)` и выравнивают по 16 КБ (`zipalign -f -P 16 4`).
-- **Zero Desktop Addons**: без `fennara`, `ziva_agent`, `godotsteam`, `godot_mcp`, `limboai`, Windows-only `luau`.
+- **CoreCLR на телефоне / CoreCLR on the phone.** С 1 декабря 2026 года игра на Android работает на CoreCLR (ReadyToRun через `crossgen2`), а не на Mono: на Galaxy S22 дни идут вдвое быстрее, а загрузка в 2,5 раза быстрее. / Since 1 December 2026 the game runs on CoreCLR (ReadyToRun through `crossgen2`) instead of Mono: on a Galaxy S22 days run twice as fast and loading is 2.5 times faster.
+- **Где взять / Where to get it.** Готовых APK в магазинах пока нет; страница Google Play готовится. Сборки для Windows — на [itch.io](https://bayte-realization.itch.io/deal-or-force). / No APK is in a store yet; the Google Play listing is being prepared. Windows builds are on [itch.io](https://bayte-realization.itch.io/deal-or-force).
 
 ---
 
-## Быстрый старт / Quick Start
+## Как устроено / How it is built
+
+Вместо форка симуляции и неизбежного расхождения ПК и Android этот репозиторий — **тонкая оболочка**: `project.godot` для телефона (`gl_compatibility`, GLES 3, текстуры ETC2/ASTC, без настольных и редакторских аддонов) и пресеты экспорта. Код игры подключается из основного репозитория через свойство MSBuild `$(DoFCoreDir)`:
+Instead of a fork of the simulation and the drift between PC and Android that would follow, this repository is a **thin shell**: a phone `project.godot` (`gl_compatibility`, GLES 3, ETC2/ASTC textures, no desktop or editor add-ons) and the export presets. The game's code comes from the main repository through the MSBuild property `$(DoFCoreDir)`:
+
+1. **Явно / Explicit:** `-p:DoFCoreDir=<path>`, переменная `DOF_CORE_DIR` или параметр `-CoreDir` скриптов. / `-p:DoFCoreDir=<path>`, the `DOF_CORE_DIR` variable or the scripts' `-CoreDir` parameter.
+2. **Подмодуль / Submodule:** `./core` (`git submodule add https://github.com/Bayte-Realization/deal-or-force.git core`).
+3. **Соседняя папка / Sibling folder:** `../deal-or-force-godot-4-8`, если `./core` не инициализирован. / used when `./core` is not initialised.
+
+`Tools/sync-core.ps1` переносит из ядра `Scripts/`, сцены `Scenes/*.tscn` и ресурсы `game/{gfx,fonts,shaders,sound}` и собирает `android_game_fs.zip` для быстрой первой распаковки на телефоне; всё перенесённое в git не попадает.
+`Tools/sync-core.ps1` mirrors the core's `Scripts/`, the scenes `Scenes/*.tscn` and the resources `game/{gfx,fonts,shaders,sound}`, and builds `android_game_fs.zip` for a fast first unpacking on the phone; nothing it mirrors is committed.
+
+### Что важно для телефона / What matters on a phone
+- **Отрисовка / Renderer:** `gl_compatibility` (GLES 3); упакованный шейдер карты укладывается в 12 текстурных блоков из 16. / the packed map shader fits 12 texture units of 16.
+- **Память / Memory:** Workstation GC с конкурентной сборкой для устройств на 4–6 ГБ, `PublishTrimmed=false` (F#, JSON и сохранения проходят туда и обратно без потерь). / Workstation GC with concurrent collection for 4–6 GB devices; `PublishTrimmed=false` so F#, JSON and saves round-trip.
+- **Нативные ядра / Native kernels:** `libdof_kernels.so` (Rust, NEON) для `arm64-v8a` кладётся в APK несжатым и выровненным по 16 КБ (`Tools/ApkZipTool`); без него игра считает то же самое на C#. / packed stored and 16 KB-aligned; without it the game computes the same in C#.
+- **Только arm64 / arm64 only:** `arm64-v8a`; бандл для Google Play — `minSdk` 24, `targetSdk` 36. / the Google Play bundle targets `minSdk` 24, `targetSdk` 36.
+
+---
+
+## Сборка / Building
 
 ```powershell
-# 1. Проверить связь с чистым C#-ядром / Verify shared core link
-powershell -ExecutionPolicy Bypass -File Tools\sync-core.ps1
-
-# 2. Собрать управляемый проект / Build C# assembly (isolated obj/bin)
-$env:PATH = "C:\Program Files\dotnet;$env:PATH"
-dotnet build DealOrForceAndroid.csproj
-
-# 3. Проверить готовность Android SDK/JDK/шаблонов / Dry-run APK preflight
+# Проверка окружения без сборки / Preflight without building
 powershell -ExecutionPolicy Bypass -File Tools\build-apk.ps1 -DryRun
 
-# 4. Собрать Debug APK и установить на телефон по USB / Build & install Debug APK
-powershell -ExecutionPolicy Bypass -File Tools\build-apk.ps1 -Godot "<path-to-Godot-4.8-rc1-mono.exe>" -Install -Launch
+# APK из соседней папки игры: CoreCLR — последний шаг / APK from the sibling game folder: CoreCLR is its last step
+powershell -ExecutionPolicy Bypass -File Tools\build-apk.ps1 -Godot "<Godot_v4.8-rc1_mono_win64_console.exe>" -CoreDir "<path to deal-or-force>"
 ```
 
-### Подключение `core` как git-подмодуля / Adding `core` Submodule
-```powershell
-powershell -ExecutionPolicy Bypass -File Tools\sync-core.ps1 -InitSubmoduleUrl https://github.com/<org>/deal-or-force-godot-4-8.git
-```
+- Результат / Output: `build\android\DealOrForce-release.apk` (CoreCLR) и рядом `DealOrForce-mono.apk`. `-Mono` оставляет среду выполнения движка; `-Install -Launch` ставит отладочную сборку по USB. / `-Mono` keeps the engine's own runtime; `-Install -Launch` installs a debug build over USB.
+- **Google Play:** `Tools\build-play.ps1 -CoreDir "<path to deal-or-force>"` собирает AAB, подписанный ключом загрузки (`Tools\make-upload-key.ps1` создаёт ключ один раз). Скрипт спрашивает пароль сам и нигде его не хранит. / builds the AAB signed with the upload key (`Tools\make-upload-key.ps1` makes it once). The script asks for the password itself and keeps it nowhere.
+- **Тестовые копии / Test copies:** `python Tools/CoreClrAndroid/build.py <apk> <out> --package <id> --label "<name>"` в основном репозитории делает копию APK под другим именем пакета, чтобы ставить её рядом и не трогать сохранения основного приложения. / in the main repository makes a copy of the APK under another package name, installed beside the main app without touching its saves.
 
-### Предварительные требования для сборки APK / Prerequisites for APK Export
-- **JDK 17** (`Microsoft OpenJDK 17`; `Tools/build-apk.ps1` автоматически ставит его в `PATH` раньше JDK 25+).
-- **Android SDK**: `platform-tools`, `build-tools;35.0.1`, `platforms;android-35` (и опционально `ndk;28.1.13356709`, `cmake;3.10.2.4988404`), переменная `ANDROID_HOME`.
-- **Godot 4.8.rc1.mono** + установленные Android Export Templates (`%APPDATA%\Godot\export_templates\4.8.rc1.mono`).
-- **.NET Android Workload**: `"C:\Program Files\dotnet\dotnet.exe" workload install android`.
+### Что нужно / Prerequisites
+- **JDK 17** (`build-apk.ps1` ставит его в `PATH` раньше JDK 25+ / puts it ahead of JDK 25+ on `PATH`).
+- **Android SDK:** `platform-tools`, `build-tools` (36.1.0 или новее / or newer), `platforms;android-36`, переменная `ANDROID_HOME`.
+- **Godot 4.8 RC 1 .NET** и его шаблоны экспорта для Android (`%APPDATA%\Godot\export_templates\4.8.rc1.mono`). / and its Android export templates.
+- **.NET SDK 10** и Python 3 (для шага CoreCLR / for the CoreCLR step); `crossgen2` из NuGet `microsoft.netcore.app.crossgen2.win-x64` той же версии, что и среда выполнения (`-Crossgen2` или `DOF_CROSSGEN2`). / of the runtime's version.
+
+Файла лицензии в этом репозитории пока нет; код игры выходит под GPL-3.0-or-later в основном репозитории. / This repository has no licence file yet; the game's code is published under GPL-3.0-or-later in the main repository.
