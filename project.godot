@@ -8,7 +8,7 @@ config_version=5
 [application]
 
 config/name="Deal or Force"
-config/version="0.9.3.7"
+config/version="0.9.3.8"
 config/quit_on_go_back=false
 run/main_scene="res://Scenes/AndroidBoot.tscn"
 config/features=PackedStringArray("4.8", "C#", "GL Compatibility")
