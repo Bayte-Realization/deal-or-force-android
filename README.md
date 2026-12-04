@@ -1,7 +1,7 @@
-# Deal or Force — Android (PortAlpha 0.9.3.6)
+# Deal or Force — Android (PortAlpha 0.9.3.7)
 
-Проект сборки **Deal or Force** для Android: **PortAlpha 0.9.3.6**, `versionCode` 24, **Godot 4.8 RC 1 .NET** (`net10.0`). Сама игра — её симуляция, интерфейс и данные — живёт в основном репозитории [Bayte-Realization/deal-or-force](https://github.com/Bayte-Realization/deal-or-force) (ветка `PortAlpha`); здесь только то, что нужно телефону: пресеты экспорта, проект C# и скрипты сборки.
-The Android build project for **Deal or Force**: **PortAlpha 0.9.3.6**, `versionCode` 24, **Godot 4.8 RC 1 .NET** (`net10.0`). The game itself — its simulation, interface and data — lives in the main repository [Bayte-Realization/deal-or-force](https://github.com/Bayte-Realization/deal-or-force) (branch `PortAlpha`); this one holds only what a phone needs: export presets, the C# project and the build scripts.
+Проект сборки **Deal or Force** для Android: **PortAlpha 0.9.3.7**, `versionCode` 25, **Godot 4.8 RC 1 .NET** (`net10.0`). Сама игра — её симуляция, интерфейс и данные — живёт в основном репозитории [Bayte-Realization/deal-or-force](https://github.com/Bayte-Realization/deal-or-force) (ветка `PortAlpha`); здесь только то, что нужно телефону: пресеты экспорта, проект C# и скрипты сборки.
+The Android build project for **Deal or Force**: **PortAlpha 0.9.3.7**, `versionCode` 25, **Godot 4.8 RC 1 .NET** (`net10.0`). The game itself — its simulation, interface and data — lives in the main repository [Bayte-Realization/deal-or-force](https://github.com/Bayte-Realization/deal-or-force) (branch `PortAlpha`); this one holds only what a phone needs: export presets, the C# project and the build scripts.
 
 - **CoreCLR на телефоне / CoreCLR on the phone.** С 1 декабря 2026 года игра на Android работает на CoreCLR (ReadyToRun через `crossgen2`), а не на Mono: на Galaxy S22 дни идут вдвое быстрее, а загрузка в 2,5 раза быстрее. / Since 1 December 2026 the game runs on CoreCLR (ReadyToRun through `crossgen2`) instead of Mono: on a Galaxy S22 days run twice as fast and loading is 2.5 times faster.
 - **Где взять / Where to get it.** Готовых APK в магазинах пока нет; страница Google Play готовится. Сборки для Windows — на [itch.io](https://bayte-realization.itch.io/deal-or-force). / No APK is in a store yet; the Google Play listing is being prepared. Windows builds are on [itch.io](https://bayte-realization.itch.io/deal-or-force).
@@ -48,4 +48,4 @@ powershell -ExecutionPolicy Bypass -File Tools\build-apk.ps1 -Godot "<Godot_v4.8
 - **Godot 4.8 RC 1 .NET** и его шаблоны экспорта для Android (`%APPDATA%\Godot\export_templates\4.8.rc1.mono`). / and its Android export templates.
 - **.NET SDK 10** и Python 3 (для шага CoreCLR / for the CoreCLR step); `crossgen2` из NuGet `microsoft.netcore.app.crossgen2.win-x64` той же версии, что и среда выполнения (`-Crossgen2` или `DOF_CROSSGEN2`). / of the runtime's version.
 
-Файла лицензии в этом репозитории пока нет; код игры выходит под GPL-3.0-or-later в основном репозитории. / This repository has no licence file yet; the game's code is published under GPL-3.0-or-later in the main repository.
+Лицензия — [GNU GPL v3 или более поздняя](LICENSE), та же, что у игры в основном репозитории. / Licence: [GNU GPL v3 or later](LICENSE), the same as the game's in the main repository.
