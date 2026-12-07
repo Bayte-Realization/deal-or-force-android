@@ -179,7 +179,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $templateDir $reqTemplate))) {
 }
 
 if (-not $Godot -or -not (Test-Path -LiteralPath $Godot)) {
-    $autoGodot = 'C:\GodotEngineNet 4.8-RC1\Godot_v4.8-rc1_mono_win64_console.exe'
+    $autoGodot = 'C:\GodotEngineNet 4.8-RC2\Godot_v4.8-rc2_mono_win64_console.exe'
     if (Test-Path -LiteralPath $autoGodot) { $Godot = $autoGodot }
 }
 if (-not $Godot -or -not (Test-Path -LiteralPath $Godot)) {

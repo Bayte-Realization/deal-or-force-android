@@ -35,7 +35,7 @@ Instead of a fork of the simulation and the drift between PC and Android that wo
 powershell -ExecutionPolicy Bypass -File Tools\build-apk.ps1 -DryRun
 
 # APK из соседней папки игры: CoreCLR — последний шаг / APK from the sibling game folder: CoreCLR is its last step
-powershell -ExecutionPolicy Bypass -File Tools\build-apk.ps1 -Godot "<Godot_v4.8-rc1_mono_win64_console.exe>" -CoreDir "<path to deal-or-force>"
+powershell -ExecutionPolicy Bypass -File Tools\build-apk.ps1 -Godot "<Godot_v4.8-rc2_mono_win64_console.exe>" -CoreDir "<path to deal-or-force>"
 ```
 
 - Результат / Output: `build\android\DealOrForce-release.apk` (CoreCLR) и рядом `DealOrForce-mono.apk`. `-Mono` оставляет среду выполнения движка; `-Install -Launch` ставит отладочную сборку по USB. / `-Mono` keeps the engine's own runtime; `-Install -Launch` installs a debug build over USB.
