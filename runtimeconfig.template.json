@@ -1,9 +1,10 @@
 {
   "configProperties": {
-    "System.GC.HeapHardLimitPercent": 75,
+    "System.GC.HeapHardLimitPercent": 35,
+    "System.GC.HighMemoryPercent": 65,
     "System.GC.Concurrent": true,
     "System.GC.Server": false,
-    "System.GC.ConserveMemory": 2,
+    "System.GC.ConserveMemory": 5,
     "System.Runtime.TieredCompilation": true,
     "System.Runtime.TieredPGO": true
   }

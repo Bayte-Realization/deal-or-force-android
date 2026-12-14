@@ -114,15 +114,41 @@ if ($Release) {
     }
     # Sound is streamed with seeks and the game's data is a zip already: neither may be deflated again
     # in what Google Play installs (godot#105852, the same rule ApkZipTool keeps for the APK).
+    # Also enable R8 minification/shrinking/obfuscation on Release AAB with proguard-dof.pro
+    # (keeps org.godotengine.**, net.dot.**/CoreCLR JNI, and Play Billing; preserves shrinkResources=false
+    # so Godot assets and :assetPackInstallTime are never stripped).
+    $proguardSrc = Join-Path $shellRoot 'proguard-dof.pro'
+    if (-not (Test-Path -LiteralPath $proguardSrc -PathType Leaf)) { throw "Missing ProGuard/R8 rules file: $proguardSrc" }
+    Copy-Item -LiteralPath $proguardSrc -Destination (Join-Path $gradleBuild 'proguard-dof.pro') -Force
+
     $gradleFile = Join-Path $gradleBuild 'build.gradle'
     $gradleText = [IO.File]::ReadAllText($gradleFile)
+    $gradleChanged = $false
     $kept = "noCompress 'oggvorbisstr', 'mp3str', 'sample', 'ctex', 'zip', 'sparsepck', 'fontdata', 'pack'"
     if (-not $gradleText.Contains($kept)) {
         $gradleText = [regex]::Replace($gradleText, '(?m)^    androidResources \{[^}]*\}\s*?$', '').TrimEnd() + "`n"
         $anchor = "    assetPacks = [`":assetPackInstallTime`"]"
         if (-not $gradleText.Contains($anchor)) { throw "The Android build template changed: no '$anchor' in $gradleFile." }
         $rule = "    androidResources {`n        $kept`n    }`n`n"
-        [IO.File]::WriteAllText($gradleFile, $gradleText.Replace($anchor, $rule + $anchor))
+        $gradleText = $gradleText.Replace($anchor, $rule + $anchor)
+        $gradleChanged = $true
+    }
+    if ($gradleText.Contains('minifyEnabled shouldMinify()')) {
+        $gradleText = $gradleText.Replace('minifyEnabled shouldMinify()', 'minifyEnabled true')
+        $gradleChanged = $true
+    } elseif (-not $gradleText.Contains('minifyEnabled true')) {
+        throw "The Android build template changed: cannot enable R8 minifyEnabled in $gradleFile."
+    }
+    $origProguard = "proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'"
+    $dofProguard = "proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro', 'proguard-dof.pro'"
+    if ($gradleText.Contains($origProguard) -and -not $gradleText.Contains($dofProguard)) {
+        $gradleText = $gradleText.Replace($origProguard, $dofProguard)
+        $gradleChanged = $true
+    } elseif (-not $gradleText.Contains('proguard-dof.pro')) {
+        throw "The Android build template changed: cannot wire proguard-dof.pro in $gradleFile."
+    }
+    if ($gradleChanged) {
+        [IO.File]::WriteAllText($gradleFile, $gradleText)
     }
 }
 

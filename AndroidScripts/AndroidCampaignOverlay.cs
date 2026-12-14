@@ -77,13 +77,27 @@ public partial class AndroidCampaignOverlay : Node
                 $"Engine crash notification received at stage={BootCrashDiagnostics.LastStage}", fatal: true);
             return;
         }
+        if (what == NotificationApplicationPaused)
+        {
+            BootCrashDiagnostics.Step("app_paused",
+                $"managed_mb={GC.GetTotalMemory(false) / (1024.0 * 1024.0):0.1}");
+            try
+            {
+                GodotPlatformBridge.NotifyApplicationPaused();
+            }
+            catch (Exception ex)
+            {
+                BootCrashDiagnostics.Step("app_paused_err", ex.Message);
+            }
+            return;
+        }
         if (what == NotificationOsMemoryWarning)
         {
             BootCrashDiagnostics.Step("os_memory_warning",
                 $"managed_mb={GC.GetTotalMemory(false) / (1024.0 * 1024.0):0.1}");
             try
             {
-                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: false);
+                GodotPlatformBridge.NotifyLowMemory();
             }
             catch
             {
