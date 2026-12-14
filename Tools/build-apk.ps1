@@ -235,13 +235,38 @@ if ($CoreDir) {
     $restoreArgs += "-p:DoFCoreDir=$CoreDir"
     $buildArgs += "-p:DoFCoreDir=$CoreDir"
 }
+$tempNuGetConfig = $null
+$shellNuGetConfig = Join-Path $shellRoot 'NuGet.Config'
 Write-Host '== restoring NuGet packages for DealOrForceAndroid.csproj ==' -ForegroundColor Cyan
 & dotnet @restoreArgs
-if ($LASTEXITCODE -ne 0) { throw "dotnet restore failed (exit $LASTEXITCODE)." }
+$armRestoreArgs = $restoreArgs + @('-r', 'android-arm64', '-p:GodotTargetPlatform=android', "-p:Configuration=$buildConfig")
+if ($LASTEXITCODE -eq 0) {
+    & dotnet @armRestoreArgs
+}
+if ($LASTEXITCODE -ne 0) {
+    $localPackages = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget\packages' }
+    if ((Test-Path -LiteralPath $localPackages -PathType Container) -and -not (Test-Path -LiteralPath $shellNuGetConfig)) {
+        Write-Host "Online NuGet restore failed; pinning temporary local NuGet.Config to $localPackages..." -ForegroundColor Yellow
+        $offlineCfg = "<?xml version=`"1.0`" encoding=`"utf-8`"?>`n<configuration>`n  <packageSources>`n    <clear />`n    <add key=`"local`" value=`"$localPackages`" />`n  </packageSources>`n</configuration>`n"
+        [IO.File]::WriteAllText($shellNuGetConfig, $offlineCfg, [Text.UTF8Encoding]::new($false))
+        $tempNuGetConfig = $shellNuGetConfig
+        & dotnet @restoreArgs
+        if ($LASTEXITCODE -eq 0) {
+            & dotnet @armRestoreArgs
+        }
+    }
+}
+if ($LASTEXITCODE -ne 0) {
+    if ($tempNuGetConfig -and (Test-Path -LiteralPath $tempNuGetConfig)) { Remove-Item -LiteralPath $tempNuGetConfig -Force -ErrorAction SilentlyContinue }
+    throw "dotnet restore failed (exit $LASTEXITCODE)."
+}
 
 Write-Host "== compiling DealOrForceAndroid.csproj (-c $buildConfig) ==" -ForegroundColor Cyan
 & dotnet @buildArgs
-if ($LASTEXITCODE -ne 0) { throw "dotnet build failed (exit $LASTEXITCODE)." }
+if ($LASTEXITCODE -ne 0) {
+    if ($tempNuGetConfig -and (Test-Path -LiteralPath $tempNuGetConfig)) { Remove-Item -LiteralPath $tempNuGetConfig -Force -ErrorAction SilentlyContinue }
+    throw "dotnet build failed (exit $LASTEXITCODE)."
+}
 
 # 4. Import assets + export APK/AAB
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $artifactPath) | Out-Null
@@ -262,6 +287,7 @@ try {
     $exportExit = $LASTEXITCODE
 } finally {
     $ErrorActionPreference = $prevPref
+    if ($tempNuGetConfig -and (Test-Path -LiteralPath $tempNuGetConfig)) { Remove-Item -LiteralPath $tempNuGetConfig -Force -ErrorAction SilentlyContinue }
 }
 
 if ($exportExit -ne 0) { throw "Godot export failed with exit code $exportExit." }
