@@ -2,7 +2,7 @@
 #
 # Pins 64-bit .NET SDK + JDK 17 ahead of PATH, runs sync-core.ps1 (staging Scripts/, Scenes/,
 # res:// assets, and android_game_fs.zip), builds DealOrForceAndroid.csproj, imports assets
-# with Godot 4.8.rc1 headless, exports signed Debug APK or Release AAB, and optionally
+# with Godot 4.8.stable headless, exports signed Debug APK or Release AAB, and optionally
 # installs/launches via adb.
 #
 # Compatible with both Windows PowerShell 5.1 and pwsh 7+.
@@ -99,7 +99,7 @@ if ($Release) {
     $gradleRoot = Join-Path $shellRoot 'android'
     $gradleBuild = Join-Path $gradleRoot 'build'
     $gradleStamp = Join-Path $gradleRoot '.build_version'
-    $engineStamp = '4.8.rc1.mono'
+    $engineStamp = '4.8.stable.mono'
     $sourceZip = Join-Path $env:APPDATA "Godot\export_templates\$engineStamp\android_source.zip"
     if (-not (Test-Path -LiteralPath $sourceZip -PathType Leaf)) { throw "Android build template missing: $sourceZip" }
     $stamp = if (Test-Path -LiteralPath $gradleStamp) { (Get-Content -LiteralPath $gradleStamp -Raw).Trim() } else { '' }
@@ -134,7 +134,7 @@ if (-not $SkipSync) {
 $preset = if ($Release) { 'Android (Release AAB)' } else { 'Android (Debug APK)' }
 $outRel = if ($Release) { 'build\android\DealOrForce-release.aab' } elseif ($UseDebugTemplate) { 'build\android\DealOrForce-debug.apk' } else { 'build\android\DealOrForce-release.apk' }
 $artifactPath = Join-Path $shellRoot $outRel
-$templateDir = Join-Path $env:APPDATA 'Godot\export_templates\4.8.rc1.mono'
+$templateDir = Join-Path $env:APPDATA 'Godot\export_templates\4.8.stable.mono'
 $useReleaseExport = $Release -or (-not $UseDebugTemplate)
 $buildConfig = if ($useReleaseExport) { 'Release' } else { 'Debug' }
 
@@ -175,15 +175,15 @@ if (-not $jdk17Home) { throw 'JDK 17 is required for Android exports (winget ins
 if (-not $androidSdk) { throw 'Android SDK not found (install SDK Platform 36 + Build-Tools 36.1.0 + platform-tools and set ANDROID_HOME).' }
 $reqTemplate = if ($Release) { 'android_source.zip' } elseif ($useReleaseExport) { 'android_release.apk' } else { 'android_debug.apk' }
 if (-not (Test-Path -LiteralPath (Join-Path $templateDir $reqTemplate))) {
-    throw "Godot 4.8.rc1.mono Android export template '$reqTemplate' missing in $templateDir."
+    throw "Godot 4.8.stable.mono Android export template '$reqTemplate' missing in $templateDir."
 }
 
 if (-not $Godot -or -not (Test-Path -LiteralPath $Godot)) {
-    $autoGodot = 'C:\GodotEngineNet 4.8-RC2\Godot_v4.8-rc2_mono_win64_console.exe'
+    $autoGodot = 'C:\GodotEngineNet 4.8-stable\Godot_v4.8-stable_mono_win64.exe'
     if (Test-Path -LiteralPath $autoGodot) { $Godot = $autoGodot }
 }
 if (-not $Godot -or -not (Test-Path -LiteralPath $Godot)) {
-    throw 'Pass -Godot <matching Godot 4.8.rc1 .NET executable> or set GODOT_EXECUTABLE.'
+    throw 'Pass -Godot <matching Godot 4.8 .NET executable> or set GODOT_EXECUTABLE.'
 }
 if (-not [IO.Path]::GetFileName($Godot).EndsWith('_console.exe', [StringComparison]::OrdinalIgnoreCase)) {
     $consoleGodot = $Godot.Substring(0, $Godot.Length - 4) + '_console.exe'
