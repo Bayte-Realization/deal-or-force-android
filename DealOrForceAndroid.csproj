@@ -19,6 +19,7 @@
     <RootNamespace>DealOrForce</RootNamespace>
     <AssemblyName>DealOrForceAndroid</AssemblyName>
     <CodePage>65001</CodePage>
+    <NuGetAudit>false</NuGetAudit>
     <EnableDefaultNoneItems>false</EnableDefaultNoneItems>
     <UseSharedCompilation>false</UseSharedCompilation>
     <RunAnalyzersDuringBuild>false</RunAnalyzersDuringBuild>

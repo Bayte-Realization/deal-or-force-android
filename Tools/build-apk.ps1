@@ -229,7 +229,7 @@ if ($androidProjectSdk -match '/(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)(?:-(
 
 # 3. Restore NuGet packages (incl. M1 CommunityToolkit.HighPerformance / System.Numerics.Tensors / K4os.Compression.LZ4) and compile
 $csproj = Join-Path $shellRoot 'DealOrForceAndroid.csproj'
-$restoreArgs = @('restore', $csproj, '--nologo')
+$restoreArgs = @('restore', $csproj, '-p:NuGetAudit=false', '--nologo')
 $buildArgs = @('build', $csproj, '-c', $buildConfig, '--no-restore', '--nologo')
 if ($CoreDir) {
     $restoreArgs += "-p:DoFCoreDir=$CoreDir"
