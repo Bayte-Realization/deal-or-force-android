@@ -77,10 +77,20 @@ public partial class AndroidCampaignOverlay : Node
                 $"Engine crash notification received at stage={BootCrashDiagnostics.LastStage}", fatal: true);
             return;
         }
+        if (what == NotificationApplicationFocusIn || what == NotificationApplicationFocusOut)
+        {
+            BootCrashDiagnostics.Step(what == NotificationApplicationFocusIn ? "app_focus_in" : "app_focus_out");
+            return;
+        }
+        if (what == NotificationApplicationResumed)
+        {
+            BootCrashDiagnostics.Step("app_resumed");
+            return;
+        }
         if (what == NotificationApplicationPaused)
         {
             BootCrashDiagnostics.Step("app_paused",
-                $"managed_mb={GC.GetTotalMemory(false) / (1024.0 * 1024.0):0.1}");
+                $"managed_mb={GC.GetTotalMemory(false) / (1024.0 * 1024.0):0.0}");
             try
             {
                 GodotPlatformBridge.NotifyApplicationPaused();
@@ -94,7 +104,7 @@ public partial class AndroidCampaignOverlay : Node
         if (what == NotificationOsMemoryWarning)
         {
             BootCrashDiagnostics.Step("os_memory_warning",
-                $"managed_mb={GC.GetTotalMemory(false) / (1024.0 * 1024.0):0.1}");
+                $"managed_mb={GC.GetTotalMemory(false) / (1024.0 * 1024.0):0.0}");
             try
             {
                 GodotPlatformBridge.NotifyLowMemory();

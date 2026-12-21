@@ -45,6 +45,10 @@ public partial class AndroidBootEntry : Control
     private volatile bool _extractionSucceeded;
     private volatile string _extractionError = "";
     private bool _transitioning;
+    private bool _paused;
+    private bool _awaitFirstDraw;
+    private ulong _readyAt;
+    private ulong _initialDrawCount;
 
     public override void _Ready()
     {
@@ -61,7 +65,11 @@ public partial class AndroidBootEntry : Control
 
         BuildBootUi(profile);
         ApplySafeArea();
-        StartBootstrap();
+        // Give the loading UI a frame before any pack checks or worker startup.
+        // Headless verification has no frames drawn and must make progress too.
+        _initialDrawCount = (ulong)Engine.GetFramesDrawn();
+        _readyAt = Time.GetTicksMsec();
+        _awaitFirstDraw = true;
     }
 
     private void ApplyMobileViewportAndFpsGuards()
@@ -101,6 +109,8 @@ public partial class AndroidBootEntry : Control
 
     public override void _Notification(int what)
     {
+        if (what == NotificationApplicationPaused) _paused = true;
+        if (what == NotificationApplicationResumed) _paused = false;
         if (what == NotificationResized && _safeMargin is not null)
         {
             GodotPlatformBridge.Refresh(GetViewportRect().Size.Y);
@@ -110,7 +120,16 @@ public partial class AndroidBootEntry : Control
 
     public override void _Process(double delta)
     {
-        if (_transitioning) return;
+        if (_transitioning || _paused) return;
+        if (_awaitFirstDraw)
+        {
+            var drawn = (ulong)Engine.GetFramesDrawn() != _initialDrawCount;
+            if (!drawn && Time.GetTicksMsec() - _readyAt < 1000) return;
+            _awaitFirstDraw = false;
+            AndroidCampaignOverlay.LogBootStage(drawn ? "boot_frame_drawn" : "boot_draw_timeout");
+            StartBootstrap();
+            return;
+        }
 
         if (_progressBar is not null && _totalFiles > 0)
         {
@@ -151,6 +170,12 @@ public partial class AndroidBootEntry : Control
 
     private void LaunchMainMenu()
     {
+        // A system dialog may have suspended the app since the deferred call.
+        if (_paused)
+        {
+            _transitioning = false;
+            return;
+        }
         try
         {
             if (!ResourceLoader.Exists(MainMenuScenePath))
@@ -247,11 +272,10 @@ public partial class AndroidBootEntry : Control
         try
         {
             var beforeMb = GC.GetTotalMemory(false) / (1024.0 * 1024.0);
-            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
-            GC.WaitForPendingFinalizers();
-            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
+            // Do not block boot on a finalizer which may need the render thread.
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false);
             var afterMb = GC.GetTotalMemory(false) / (1024.0 * 1024.0);
-            BootCrashDiagnostics.Step($"gc_{stage}", $"before={beforeMb:0.1}MB after={afterMb:0.1}MB");
+            BootCrashDiagnostics.Step($"gc_{stage}", $"before={beforeMb:0.0}MB after={afterMb:0.0}MB");
         }
         catch
         {
@@ -303,8 +327,36 @@ public partial class AndroidBootEntry : Control
         BootCrashDiagnostics.RecordTextCrash("AndroidBootEntry", detail, fatal: true);
     }
 
+    private static bool HasWorldFiles(string root)
+    {
+        var map = Path.Combine(root, "map_data");
+        return File.Exists(Path.Combine(map, "definition.csv")) &&
+               File.Exists(Path.Combine(map, "provinces.png")) &&
+               File.Exists(Path.Combine(map, "compiled.json")) &&
+               File.Exists(Path.Combine(map, "source_tables.json"));
+    }
+
+    private static void RequireSpace(long required)
+    {
+        // Some virtual filesystems report zero when free space is unknown.
+        // In that case the actual write is authoritative.
+        long free;
+        try
+        {
+            using var dir = DirAccess.Open("user://");
+            if (dir is null) return;
+            free = (long)dir.GetSpaceLeft();
+        }
+        catch { return; }
+        if (free <= 0 || free >= required) return;
+        var missing = (required - free + 1048575) / 1048576;
+        AndroidCampaignOverlay.LogBootStage("bootstrap_low_storage", $"missing_mib={missing}");
+        throw new IOException($"Free at least {missing} MiB of storage, then tap Retry.");
+    }
+
     private void StartBootstrap()
     {
+        if (_detailLabel is not null) _detailLabel.Text = "";
         _extractionDone = false;
         _extractionSucceeded = false;
         _extractionError = "";
@@ -324,9 +376,7 @@ public partial class AndroidBootEntry : Control
         // Fast path (< 5 ms): already extracted for this build version!
         var fastSw = Stopwatch.StartNew();
         if (TryReadStamp(stampPath) is { } existingStamp &&
-            File.Exists(Path.Combine(gameDir, "map_data", "definition.csv")) &&
-            File.Exists(Path.Combine(gameDir, "map_data", "provinces.png")) &&
-            File.Exists(Path.Combine(gameDir, "map_data", "compiled.json")) &&
+            HasWorldFiles(gameDir) &&
             string.Equals(existingStamp, expectedVersion, StringComparison.Ordinal))
         {
             LogBootCachePresence(gameDir, fastSkip: true, fastSw.ElapsedMilliseconds);
@@ -351,7 +401,7 @@ public partial class AndroidBootEntry : Control
         if (!Godot.FileAccess.FileExists(DataZipResPath))
         {
             // Desktop editor/dev fallback if running straight out of a tree with game/ already on disk
-            if (Directory.Exists(gameDir) && File.Exists(Path.Combine(gameDir, "map_data", "definition.csv")))
+            if (!BootCrashDiagnostics.IsAndroidRuntime && HasWorldFiles(gameDir))
             {
                 AndroidCampaignOverlay.LogBootStage("bootstrap_local_fallback", gameDir);
                 _phaseText = "Using local game/ data...";
@@ -371,7 +421,10 @@ public partial class AndroidBootEntry : Control
                 return;
             }
             _phaseText = "Android game data archive not found";
-            _extractionError = $"Missing {DataZipResPath}. Run Tools/sync-core.ps1 before building the APK.";
+            AndroidCampaignOverlay.LogBootStage("bootstrap_pack_missing");
+            _extractionError = BootCrashDiagnostics.IsAndroidRuntime
+                ? "The game data is missing. Check that installation has finished, then tap Retry."
+                : $"Missing {DataZipResPath}. Run Tools/sync-core.ps1 before building the APK.";
             AppendFatalLog(_extractionError);
             _extractionSucceeded = false;
             _extractionDone = true;
@@ -417,6 +470,7 @@ public partial class AndroidBootEntry : Control
                 long copied = 0;
                 // Keep staging FileStream buffer at 4096 bytes (< 8 KB Mono SGen LOS threshold).
                 using var dst = new FileStream(tempZip, FileMode.Create, System.IO.FileAccess.Write, FileShare.None, 4096);
+                RequireSpace(totalBytes);
                 while (copied < totalBytes)
                 {
                     var toRead = (int)Math.Min(chunkSize, totalBytes - copied);
@@ -444,6 +498,7 @@ public partial class AndroidBootEntry : Control
             var newManifestLines = new List<string>(6400);
             var toExtract = new List<ZipExtractItem>(6400);
             var skippedFiles = 0;
+            long growth = 0;
 
             using (var indexArchive = ZipFile.OpenRead(tempZip))
             {
@@ -475,10 +530,13 @@ public partial class AndroidBootEntry : Control
                     if (!string.IsNullOrEmpty(parent) && createdDirs.Add(parent))
                         Directory.CreateDirectory(parent);
 
+                    var oldLength = File.Exists(destPath) ? new FileInfo(destPath).Length : 0L;
+                    growth += Math.Max(0L, entry.Length - oldLength);
                     toExtract.Add(new ZipExtractItem(i, entry.FullName, destPath, sig));
                 }
             }
 
+            RequireSpace(growth);
             var totalWork = toExtract.Count + skippedFiles;
             _totalFiles = Math.Max(1, totalWork);
             Interlocked.Exchange(ref _extractedFiles, skippedFiles);
@@ -512,6 +570,8 @@ public partial class AndroidBootEntry : Control
             }
 
             Interlocked.Exchange(ref _extractedFiles, totalWork);
+            if (!HasWorldFiles(gameDir))
+                throw new InvalidDataException("World data is incomplete. Check the installation and tap Retry.");
             WritePackManifestAtomically(manifestPath, newManifestLines);
             File.WriteAllText(stampPath, expectedVersion);
             var extractedCount = toExtract.Count;
@@ -525,7 +585,7 @@ public partial class AndroidBootEntry : Control
             try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
 
             GD.Print($"[android-boot] workers={workerCount} extracted={extractedCount} skipped={skippedFiles} " +
-                     $"dirs={dirCount} archive_mb={totalBytes / (1024.0 * 1024.0):0.1} " +
+                     $"dirs={dirCount} archive_mb={totalBytes / (1024.0 * 1024.0):0.0} " +
                      $"staged_ms={stagedMs} unpack_ms={unpackSw.ElapsedMilliseconds} total_ms={totalSw.ElapsedMilliseconds}");
             LogBootCachePresence(gameDir, fastSkip: false, totalSw.ElapsedMilliseconds);
             RunInterStageGc("post_extract");
@@ -573,6 +633,8 @@ public partial class AndroidBootEntry : Control
                     int read;
                     while ((read = entryStream.Read(copyBuffer, 0, copyChunkSize)) > 0)
                         outStream.Write(copyBuffer, 0, read);
+                    if (outStream.Position != entry.Length)
+                        throw new InvalidDataException($"Incomplete data file: {item.FullName}");
                 }
 
                 localCompleted++;
@@ -728,7 +790,7 @@ public partial class AndroidBootEntry : Control
         _detailLabel = new Label
         {
             Text = string.Create(CultureInfo.InvariantCulture,
-                $"{profile.FormFactor} ({profile.ScreenDiagonalInches:0.0}\") · {profile.GraphicsQualityTier}"),
+                $"{profile.FormFactor} ({profile.ScreenDiagonalInches:0.0}\") В· {profile.GraphicsQualityTier}"),
             HorizontalAlignment = HorizontalAlignment.Center,
             AutowrapMode = TextServer.AutowrapMode.WordSmart
         };
