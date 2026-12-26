@@ -91,9 +91,9 @@ if ($CoreDir) { $syncArgs['CoreDir'] = $CoreDir }
 if ($DryRun) { $syncArgs['VerifyOnly'] = $true }
 if ($ExcludeMusic) { $syncArgs['ExcludeMusic'] = $true }
 if ($PrebakeMapCache) { $syncArgs['PrebakeMapCache'] = $true }
-# A bundle is built by Gradle from the engine's own Android project. It is unpacked before the core sync,
-# so the sync finds it and stages libdof_kernels.so into it; an unpacked project of another engine is replaced.
-if ($Release) {
+# Both exports use the same Godot fragment factory. Unpack the Android project before core sync,
+# so the sync can stage libdof_kernels.so. Preserve a different template for review.
+if (-not $DryRun) {
     # A daemon left behind holds two gigabytes for hours.
     $env:GRADLE_OPTS = ('-Dorg.gradle.daemon=false ' + $env:GRADLE_OPTS).Trim()
     $gradleRoot = Join-Path $shellRoot 'android'
@@ -105,7 +105,9 @@ if ($Release) {
     $stamp = if (Test-Path -LiteralPath $gradleStamp) { (Get-Content -LiteralPath $gradleStamp -Raw).Trim() } else { '' }
     if ($stamp -ne $engineStamp -or -not (Test-Path -LiteralPath (Join-Path $gradleBuild 'build.gradle'))) {
         Write-Host "== unpacking the Android build template ($engineStamp) ==" -ForegroundColor Cyan
-        if (Test-Path -LiteralPath $gradleBuild) { Remove-Item -LiteralPath $gradleBuild -Recurse -Force }
+        if (Test-Path -LiteralPath $gradleBuild) {
+            throw "A different or incomplete Gradle template exists in $gradleBuild. Preserve its changes before replacing it."
+        }
         New-Item -ItemType Directory -Force -Path $gradleBuild | Out-Null
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         [IO.Compression.ZipFile]::ExtractToDirectory($sourceZip, $gradleBuild)
@@ -147,6 +149,7 @@ if ($Release) {
     } elseif (-not $gradleText.Contains('proguard-dof.pro')) {
         throw "The Android build template changed: cannot wire proguard-dof.pro in $gradleFile."
     }
+    & (Join-Path $PSScriptRoot 'SurfaceGate\Install-FirstSurface.ps1') -GradleBuild $gradleBuild
     if ($gradleChanged) {
         [IO.File]::WriteAllText($gradleFile, $gradleText)
     }
@@ -199,7 +202,7 @@ if ($DryRun) {
 
 if (-not $jdk17Home) { throw 'JDK 17 is required for Android exports (winget install Microsoft.OpenJDK.17).' }
 if (-not $androidSdk) { throw 'Android SDK not found (install SDK Platform 36 + Build-Tools 36.1.0 + platform-tools and set ANDROID_HOME).' }
-$reqTemplate = if ($Release) { 'android_source.zip' } elseif ($useReleaseExport) { 'android_release.apk' } else { 'android_debug.apk' }
+$reqTemplate = 'android_source.zip'
 if (-not (Test-Path -LiteralPath (Join-Path $templateDir $reqTemplate))) {
     throw "Godot 4.8.stable.mono Android export template '$reqTemplate' missing in $templateDir."
 }

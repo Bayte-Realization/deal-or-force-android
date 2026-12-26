@@ -1,10 +1,22 @@
-# Deal or Force — Android (PortAlpha 0.11.8.4)
+# Deal or Force — Android (PortAlpha 0.12.2.1)
 
-Проект сборки **Deal or Force** для Android: **PortAlpha 0.11.8.4**, `versionCode` 34, **Godot 4.8-stable .NET** (`net10.0`). Сама игра — её симуляция, интерфейс и данные — живёт в основном репозитории [Bayte-Realization/deal-or-force](https://github.com/Bayte-Realization/deal-or-force) (ветка `PortAlpha`); здесь только то, что нужно телефону: пресеты экспорта, проект C# и скрипты сборки.
-The Android build project for **Deal or Force**: **PortAlpha 0.11.8.4**, `versionCode` 34, **Godot 4.8-stable .NET** (`net10.0`). The game itself — its simulation, interface and data — lives in the main repository [Bayte-Realization/deal-or-force](https://github.com/Bayte-Realization/deal-or-force) (branch `PortAlpha`); this one holds only what a phone needs: export presets, the C# project and the build scripts.
+Проект Android для Godot 4.8-stable .NET и .NET 10. Пресеты указывают `versionCode` 51. Перед отправкой в магазин сверьте код с последним занятым номером. Симуляция, данные и интерфейс живут в [основном репозитории](https://github.com/Bayte-Realization/deal-or-force) в ветке `PortAlpha`. В этом проекте находятся загрузчик, настройки телефона и экспорт.
 
-- **CoreCLR на телефоне / CoreCLR on the phone.** С 1 декабря 2026 года игра на Android работает на CoreCLR (ReadyToRun через `crossgen2`), а не на Mono: на Galaxy S22 дни идут вдвое быстрее, а загрузка в 2,5 раза быстрее. / Since 1 December 2026 the game runs on CoreCLR (ReadyToRun through `crossgen2`) instead of Mono: on a Galaxy S22 days run twice as fast and loading is 2.5 times faster.
-- **Где взять / Where to get it.** Готовых APK в магазинах пока нет; страница Google Play готовится. Сборки для Windows — на [itch.io](https://bayte-realization.itch.io/deal-or-force). / No APK is in a store yet; the Google Play listing is being prepared. Windows builds are on [itch.io](https://bayte-realization.itch.io/deal-or-force).
+The Android shell targets Godot 4.8-stable .NET and .NET 10. The presets use `versionCode` 51. Check it against the most recent Play upload before submitting a release. The [core project](https://github.com/Bayte-Realization/deal-or-force) contains the game, campaign data and interface on `PortAlpha`.
+
+### Первый кадр / First frame
+
+При запуске с погашенным экраном движок может потерять поверхность ещё до первого кадра. Оболочка откладывает присоединение игрового экрана до возврата в активное окно. При обычном запуске Godot получает своё представление сразу. Эта логика касается только первого открытия окна. Она не участвует в проверке покупок или пробного доступа.
+
+If Android starts the game while the display sleeps, the first surface can disappear during startup. The shell defers attaching the engine view until the activity resumes in a visible, interactive window. On a normal start it returns the engine view immediately. Purchase and trial handling stay outside this hook.
+
+Экспорт APK и AAB использует Gradle и шаблон `android_source.zip` для этой версии движка. Скрипт сохраняет существующую папку `android/build` при несовпадении версии. Проверить совместимость шаблона можно без подключения телефона.
+
+Both APK and AAB use Gradle and the matching `android_source.zip`. A conflicting `android/build` is preserved. To test the template without a device, run
+
+```powershell
+pwsh -NoProfile -File Tools/SurfaceGate/Test-FirstSurface.ps1
+```
 
 ---
 
