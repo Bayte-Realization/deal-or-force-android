@@ -110,6 +110,7 @@ $gameVersion = ([xml](Get-Content -LiteralPath (Join-Path $resolvedCore 'GameVer
 Write-Host "Core HEAD  : $coreCommit (v$gameVersion)" -ForegroundColor Cyan
 
 if ($VerifyOnly) {
+    & (Join-Path $PSScriptRoot 'verify-back-routing.ps1') -CoreDir $resolvedCore
     Write-Host 'Core link verified cleanly (-VerifyOnly).' -ForegroundColor Green
     exit 0
 }

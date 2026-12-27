@@ -69,6 +69,7 @@ public partial class AndroidCampaignOverlay : Node
         BootCrashDiagnostics.InstallCrashHooks();
     }
 
+    // ApplicationExit handles Back on the window signal following the OS notification.
     public override void _Notification(int what)
     {
         if (what == NotificationCrash)
@@ -112,13 +113,7 @@ public partial class AndroidCampaignOverlay : Node
             catch
             {
             }
-            return;
         }
-        if (what != NotificationWMGoBackRequest || !IsInsideTree()) return;
-
-        // Reuse the menu's and campaign's Escape handling, including modal priority.
-        Input.ParseInputEvent(new InputEventKey { Keycode = Key.Escape, Pressed = true });
-        Input.ParseInputEvent(new InputEventKey { Keycode = Key.Escape, Pressed = false });
     }
 
     public override void _Process(double delta)
