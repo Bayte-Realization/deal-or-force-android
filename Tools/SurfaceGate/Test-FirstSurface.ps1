@@ -28,6 +28,15 @@ if ([regex]::Matches($once, 'void startActivityForResult\(').Count -ne 1 -or
     !$once.Contains('application/octet-stream') -or !$once.Contains('.dofsave')) {
     throw 'Missing or duplicate save picker adapter.'
 }
+foreach ($needle in @(
+    'android.content.ActivityNotFoundException missing',
+    'if (!isDocumentPicker(request, code, exporting)) throw missing;',
+    'android.content.Intent.ACTION_OPEN_DOCUMENT.equals(request.getAction())',
+    'android.content.Intent.CATEGORY_OPENABLE',
+    'onActivityResult(code, android.app.Activity.RESULT_CANCELED, null)'
+)) {
+    if (!$once.Contains($needle)) { throw "Missing document picker fallback: $needle" }
+}
 if ([IO.File]::ReadAllText($fragment) -cne [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'FirstSurfaceFragment.java'))) {
     throw 'Wrong fragment in Gradle project.'
 }
@@ -36,6 +45,7 @@ if ([IO.File]::ReadAllText($source) -cne $once) { throw 'A second export changed
 foreach ($test in @(
     @{ Body = $stock.Replace('class GodotApp ', 'class Renamed '); Error = 'GodotApp.java has changed*' }
     @{ Body = $stock + ' // void startActivityForResult(' ; Error = 'Another activity handler*' }
+    @{ Body = $stock + ' // isDocumentPicker(' ; Error = 'Another activity handler*' }
     @{ Body = $stock + $stock; Error = 'GodotApp.java has changed*' }
     @{ Body = $stock + ' // initGodotInstance()'; Error = 'Another fragment factory*' }
 )) {
@@ -44,4 +54,4 @@ foreach ($test in @(
     catch { if ($_.Exception.Message -notlike $test.Error) { throw } }
     if ([IO.File]::ReadAllText($source) -cne $test.Body) { throw 'Altered incompatible template.' }
 }
-Write-Host 'PASS FirstSurface factory, engine fragment, repeated export, class rename, duplicate class and factory conflict.'
+Write-Host 'PASS FirstSurface factory, engine fragment, document picker fallback, repeated export, class rename, duplicate class and factory conflict.'
