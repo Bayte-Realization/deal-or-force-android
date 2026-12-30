@@ -23,6 +23,11 @@ $stock = [IO.File]::ReadAllText($source)
 & $install -GradleBuild $Scratch
 $once = [IO.File]::ReadAllText($source)
 if ([regex]::Matches($once, 'new FirstSurfaceFragment\(\)').Count -ne 1) { throw 'Factory count mismatch.' }
+if ([regex]::Matches($once, 'void startActivityForResult\(').Count -ne 1 -or
+    !$once.Contains('android.content.Intent.ACTION_CREATE_DOCUMENT') -or
+    !$once.Contains('application/octet-stream') -or !$once.Contains('.dofsave')) {
+    throw 'Missing or duplicate save picker adapter.'
+}
 if ([IO.File]::ReadAllText($fragment) -cne [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'FirstSurfaceFragment.java'))) {
     throw 'Wrong fragment in Gradle project.'
 }
@@ -30,6 +35,7 @@ if ([IO.File]::ReadAllText($fragment) -cne [IO.File]::ReadAllText((Join-Path $PS
 if ([IO.File]::ReadAllText($source) -cne $once) { throw 'A second export changed the factory.' }
 foreach ($test in @(
     @{ Body = $stock.Replace('class GodotApp ', 'class Renamed '); Error = 'GodotApp.java has changed*' }
+    @{ Body = $stock + ' // void startActivityForResult(' ; Error = 'Another activity handler*' }
     @{ Body = $stock + $stock; Error = 'GodotApp.java has changed*' }
     @{ Body = $stock + ' // initGodotInstance()'; Error = 'Another fragment factory*' }
 )) {
