@@ -1,4 +1,4 @@
-# Deal or Force — Android (PortAlpha 0.12.3.0)
+# Deal or Force — Android (PortAlpha 0.12.4.4)
 
 Проект Android для Godot 4.8-stable .NET и .NET 10. Пресеты указывают `versionCode` 52. Перед отправкой в магазин сверьте код с последним занятым номером. Симуляция, данные и интерфейс живут в [основном репозитории](https://github.com/Bayte-Realization/deal-or-force) в ветке `PortAlpha`. В этом проекте находятся загрузчик, настройки телефона и экспорт.
 
