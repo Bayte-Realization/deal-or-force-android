@@ -11,6 +11,7 @@ param(
     [string]$Godot = $env:GODOT_EXECUTABLE,
     [string]$CoreDir = $env:DOF_CORE_DIR,
     [switch]$Release,
+    [switch]$Itch,
     [switch]$UseDebugTemplate,
     [switch]$Install,
     [switch]$Launch,
@@ -26,6 +27,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Itch -and ($Release -or $UseDebugTemplate -or $Install -or $Launch)) {
+    throw 'The itch.io preset exports an unsigned release APK for external signing. Use -Itch on its own.'
+}
 $shellRoot = Split-Path -Parent $PSScriptRoot
 if ($CoreDir) {
     $CoreDir = (Resolve-Path -LiteralPath $CoreDir).Path
@@ -160,8 +164,11 @@ if (-not $SkipSync) {
     if ($LASTEXITCODE -ne 0) { throw 'Core sync failed.' }
 }
 
-$preset = if ($Release) { 'Android (Release AAB)' } else { 'Android (Debug APK)' }
-$outRel = if ($Release) { 'build\android\DealOrForce-release.aab' } elseif ($UseDebugTemplate) { 'build\android\DealOrForce-debug.apk' } else { 'build\android\DealOrForce-release.apk' }
+$preset = if ($Itch) { 'Android (itch.io APK)' } elseif ($Release) { 'Android (Release AAB)' } else { 'Android (Debug APK)' }
+$outRel = if ($Itch) { 'build\android\DealOrForce-itch-mono.apk' }
+          elseif ($Release) { 'build\android\DealOrForce-release.aab' }
+          elseif ($UseDebugTemplate) { 'build\android\DealOrForce-debug.apk' }
+          else { 'build\android\DealOrForce-release.apk' }
 $artifactPath = Join-Path $shellRoot $outRel
 $templateDir = Join-Path $env:APPDATA 'Godot\export_templates\4.8.stable.mono'
 $useReleaseExport = $Release -or (-not $UseDebugTemplate)
@@ -170,7 +177,7 @@ $buildConfig = if ($useReleaseExport) { 'Release' } else { 'Debug' }
 # For fast release-template sideload APK (strips Godot C++ DEBUG_ENABLED assertions while keeping
 # identical signing cert to existing debug-signed device installs), wire local debug keystore via env vars
 # if caller did not supply custom release keystore env vars. Never hardcode credentials in export_presets.cfg!
-if ($useReleaseExport -and (-not $Release) -and (-not $env:GODOT_ANDROID_KEYSTORE_RELEASE_PATH)) {
+if ($useReleaseExport -and (-not $Release) -and (-not $Itch) -and (-not $env:GODOT_ANDROID_KEYSTORE_RELEASE_PATH)) {
     foreach ($ksCand in @(
         (Join-Path $env:APPDATA 'Godot\keystores\debug.keystore'),
         (Join-Path $env:USERPROFILE '.android\debug.keystore')
@@ -330,21 +337,23 @@ if (-not $Release) {
     $zipalign = Join-Path $btDir 'zipalign.exe'
     $apksigner = Join-Path $btDir 'apksigner.bat'
     if (-not (Test-Path -LiteralPath $zipalign)) { throw "Missing zipalign.exe in $btDir" }
-    if (-not (Test-Path -LiteralPath $apksigner)) { throw "Missing apksigner.bat in $btDir" }
+    if (-not $Itch) {
+        if (-not (Test-Path -LiteralPath $apksigner)) { throw "Missing apksigner.bat in $btDir" }
 
-    $ksPath = $env:GODOT_ANDROID_KEYSTORE_RELEASE_PATH
-    $ksAlias = if ($env:GODOT_ANDROID_KEYSTORE_RELEASE_USER) { $env:GODOT_ANDROID_KEYSTORE_RELEASE_USER } else { 'androiddebugkey' }
-    $ksPass = if ($env:GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD) { $env:GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD } else { 'android' }
-    if (-not $ksPath) {
-        foreach ($ksCand in @(
-            (Join-Path $env:APPDATA 'Godot\keystores\debug.keystore'),
-            (Join-Path $env:USERPROFILE '.android\debug.keystore')
-        )) {
-            if (Test-Path -LiteralPath $ksCand -PathType Leaf) { $ksPath = $ksCand; break }
+        $ksPath = $env:GODOT_ANDROID_KEYSTORE_RELEASE_PATH
+        $ksAlias = if ($env:GODOT_ANDROID_KEYSTORE_RELEASE_USER) { $env:GODOT_ANDROID_KEYSTORE_RELEASE_USER } else { 'androiddebugkey' }
+        $ksPass = if ($env:GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD) { $env:GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD } else { 'android' }
+        if (-not $ksPath) {
+            foreach ($ksCand in @(
+                (Join-Path $env:APPDATA 'Godot\keystores\debug.keystore'),
+                (Join-Path $env:USERPROFILE '.android\debug.keystore')
+            )) {
+                if (Test-Path -LiteralPath $ksCand -PathType Leaf) { $ksPath = $ksCand; break }
+            }
         }
-    }
-    if (-not $ksPath) { throw 'Cannot re-sign STORED APK: no keystore found.' }
+        if (-not $ksPath) { throw 'Cannot re-sign STORED APK: no keystore found.' }
 
+    }
     $zipToolProj = Join-Path $shellRoot 'Tools\ApkZipTool\ApkZipTool.csproj'
     $unalignedApk = $artifactPath + '.stored.unaligned.apk'
     $alignedApk = $artifactPath + '.stored.aligned.apk'
@@ -364,15 +373,19 @@ if (-not $Release) {
         $alignArgs = if ($zipHelp -match '-P <pagesize_kb>') { @('-f', '-P', '16', '4') } else { @('-f', '-p', '4') }
         $verifyAlignArgs = if ($zipHelp -match '-P <pagesize_kb>') { @('-c', '-P', '16', '4') } else { @('-c', '-p', '4') }
 
-        Write-Host "== 4c/5 zipalign ($($alignArgs -join ' ')) + apksigner sign & verify ==" -ForegroundColor Cyan
+        Write-Host "== 4c/5 zipalign ($($alignArgs -join ' ')) ==" -ForegroundColor Cyan
         & $zipalign @alignArgs $unalignedApk $alignedApk
         if ($LASTEXITCODE -ne 0) { throw "zipalign failed (exit $LASTEXITCODE)." }
 
-        & $apksigner sign --ks $ksPath --ks-key-alias $ksAlias --ks-pass "pass:$ksPass" --out $artifactPath $alignedApk
-        if ($LASTEXITCODE -ne 0) { throw "apksigner sign failed (exit $LASTEXITCODE)." }
+        if ($Itch) {
+            Copy-Item -LiteralPath $alignedApk -Destination $artifactPath -Force
+        } else {
+            & $apksigner sign --ks $ksPath --ks-key-alias $ksAlias --ks-pass "pass:$ksPass" --out $artifactPath $alignedApk
+            if ($LASTEXITCODE -ne 0) { throw "apksigner sign failed (exit $LASTEXITCODE)." }
 
-        & $apksigner verify --print-certs $artifactPath
-        if ($LASTEXITCODE -ne 0) { throw "apksigner verify failed (exit $LASTEXITCODE)." }
+            & $apksigner verify --print-certs $artifactPath
+            if ($LASTEXITCODE -ne 0) { throw "apksigner verify failed (exit $LASTEXITCODE)." }
+        }
 
         & $zipalign @verifyAlignArgs $artifactPath
         if ($LASTEXITCODE -ne 0) { throw "zipalign verify failed (exit $LASTEXITCODE)." }
@@ -398,17 +411,32 @@ if ($useReleaseExport -and -not $Mono) {
     $clrPath = $artifactPath -replace '-release(\.[a-z]+)$', '-coreclr-new$1'
     Write-Host '== 4d/5 CoreCLR in place of Mono ==' -ForegroundColor Cyan
     $env:DOF_JAVA_HOME = $jdk17Home
-    & python $repack $artifactPath $clrPath --package 'com.bayterealization.dealorforce' --r2r $Crossgen2 --work (Join-Path $clrHome 'work') 2>&1 | Out-Host
+    $package = 'com.bayterealization.dealorforce'
+    $options = @()
+    if ($Itch) {
+        $package = 'com.bayterealization.dofitchfull'
+        $options = @('--external-signing')
+        $clrPath = Join-Path $shellRoot 'build\android\DealOrForce-itch-unsigned.apk'
+    }
+    & python $repack $artifactPath $clrPath --package $package --r2r $Crossgen2 --work (Join-Path $clrHome 'work') @options 2>&1 | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "The CoreCLR step failed (exit $LASTEXITCODE)." }
-    Move-Item -LiteralPath $artifactPath -Destination $monoPath -Force
-    Move-Item -LiteralPath $clrPath -Destination $artifactPath -Force
-    Remove-Item -LiteralPath ($clrPath + '.idsig') -Force -ErrorAction SilentlyContinue
+    if ($Itch) {
+        $monoPath = $artifactPath
+        $artifactPath = $clrPath
+    } else {
+        Move-Item -LiteralPath $artifactPath -Destination $monoPath -Force
+        Move-Item -LiteralPath $clrPath -Destination $artifactPath -Force
+        Remove-Item -LiteralPath ($clrPath + '.idsig') -Force -ErrorAction SilentlyContinue
+    }
     Write-Host "  CoreCLR: $artifactPath" -ForegroundColor Green
     Write-Host "  Mono   : $monoPath" -ForegroundColor DarkGray
 }
 
 $sizeMb = [math]::Round((Get-Item -LiteralPath $artifactPath).Length / 1MB, 1)
 Write-Host "  Artifact ready: $artifactPath ($sizeMb MB)" -ForegroundColor Green
+if ($Itch) {
+    Write-Host '  Unsigned APK. Verify the package, then sign it with the original itch.io identity.' -ForegroundColor Yellow
+}
 
 # 5. Optional ADB install & launch
 if ($Install) {
